@@ -1,15 +1,20 @@
 import { app } from 'electron';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { z } from 'zod';
 import type {
   LearningCourse,
   LearningNote,
   LearningPracticeCard,
+  LearningPage,
+  LearningPracticeVersion,
+  LearningPracticeSummary,
   LearningState,
   LearningTask,
 } from '../../shared/learning';
+import { learningScopeSchema, type LearningScope } from '../../shared/learning-scope';
+import { emitLearningUpdate } from './events';
 import { toolError } from '../../shared/tool-errors';
 import { getDatabase } from '../database';
 import { getSource } from '../canvas/api';
@@ -90,15 +95,63 @@ export const saveLearningNoteSchema = z
     title,
     path: pathSchema,
     coveredSources: z.array(sourceVersion).min(1).max(200),
+    coveredScopes: z.array(learningScopeSchema).max(200).optional(),
   })
   .strict();
-export const saveLearningPracticeSchema = z
-  .object({
+const practiceContentSchema = z.object({
+  prompt: z.string().trim().min(1).max(20000),
+  answer: z.string().trim().min(1).max(50000),
+  knowledge: z.string().max(50000).default(''),
+  strategy: z.string().max(50000).default(''),
+  pitfalls: z.string().max(50000).default(''),
+  sourceIds: z.array(id).max(30),
+  scope: learningScopeSchema.optional(),
+  origin: z.enum(['teacher', 'generated', 'legacy']).default('legacy'),
+  verification: z.enum(['supported', 'needs_check']).default('needs_check'),
+  verificationEvidence: z.string().max(5000).default(''),
+});
+export const saveLearningPracticeSchema = practiceContentSchema
+  .extend({
     id: z.string().uuid().optional(),
     courseId,
-    prompt: z.string().trim().min(1).max(5000),
-    answer: z.string().trim().min(1).max(10000),
-    sourceIds: z.array(id).min(1).max(30),
+    groupId: id.optional(),
+    itemKey: id.optional(),
+    origin: z.enum(['teacher', 'generated', 'legacy']).default('generated'),
+  })
+  .strict();
+export const learningQuerySchema = z
+  .object({
+    courseId,
+    offset: z.number().int().min(0).default(0),
+    limit: z.number().int().min(1).max(100).default(50),
+    query: z.string().max(500).default(''),
+  })
+  .strict();
+export const learningPracticeQuerySchema = learningQuerySchema.extend({
+  groupId: id.optional(),
+  sourceId: id.optional(),
+  scope: learningScopeSchema.optional(),
+  favorite: z.boolean().optional(),
+  difficult: z.boolean().optional(),
+  hasHistory: z.boolean().optional(),
+  dueBefore: z.string().datetime().optional(),
+});
+export const learningSelfReviewSchema = z
+  .object({
+    cardId: z.string().uuid(),
+    expectedRevision: revision.optional(),
+    rating: z.enum(['understood', 'question', 'retry']).optional(),
+    response: z.string().trim().max(10000).default(''),
+    errorCause: z.string().max(2000).default(''),
+    favorite: z.boolean().optional(),
+    difficult: z.boolean().optional(),
+  })
+  .strict();
+export const learningPracticeFlagsSchema = z
+  .object({
+    cardId: z.string().uuid(),
+    favorite: z.boolean().optional(),
+    difficult: z.boolean().optional(),
   })
   .strict();
 export const practiceAttemptSchema = z
@@ -108,6 +161,7 @@ export const practiceAttemptSchema = z
     response: z.string().trim().min(1).max(10000),
     outcome: z.enum(['again', 'hard', 'good']),
     errorCause: z.string().max(2000).default(''),
+    scheduleNext: z.boolean().default(false),
   })
   .strict();
 export const inspectLearningFilesSchema = z
@@ -130,9 +184,30 @@ const storedNoteSchema = saveLearningNoteSchema.extend({
   updatedAt: z.string(),
 });
 const attemptSchema = practiceAttemptSchema
-  .omit({ cardId: true, expectedUpdatedAt: true })
-  .extend({ id: z.string().uuid(), createdAt: z.string() });
+  .omit({ cardId: true, expectedUpdatedAt: true, scheduleNext: true })
+  .extend({
+    outcome: z.enum(['again', 'hard', 'good']).optional(),
+    id: z.string().uuid(),
+    createdAt: z.string(),
+    revision: revision.nullable().default(null),
+    kind: z.literal('response').default('response'),
+  });
+const practiceVersionSchema = practiceContentSchema.extend({ revision, createdAt: z.string() });
+const selfReviewSchema = z.object({
+  id: z.string().uuid(),
+  kind: z.literal('self_review'),
+  revision: revision.nullable(),
+  rating: z.enum(['understood', 'question', 'retry']).optional(),
+  errorCause: z.string(),
+  createdAt: z.string(),
+});
 const storedPracticeSchema = saveLearningPracticeSchema.extend({
+  origin: z.enum(['teacher', 'generated', 'legacy']).default('legacy'),
+  revision: revision.optional(),
+  versions: z.array(practiceVersionSchema).default([]),
+  selfReviews: z.array(selfReviewSchema).default([]),
+  favorite: z.boolean().default(false),
+  difficult: z.boolean().default(false),
   id: z.string().uuid(),
   root: z.string(),
   dueAt: z.string(),
@@ -159,6 +234,8 @@ function persist(kind: string, value: { id: string }) {
   getDatabase()
     .prepare('INSERT OR REPLACE INTO workspace_settings VALUES (?, ?)')
     .run(`learning:${kind}:${value.id}`, JSON.stringify(value));
+  if (kind === 'note' || kind === 'practice' || kind === 'task')
+    emitLearningUpdate({ kind, id: value.id });
 }
 
 const sourceChecks = new Map<string, { identity: string; warning: string }>();
@@ -457,12 +534,90 @@ function noteView(note: StoredNote, courses: LearningCourse[]): LearningNote {
     else if (source.version !== covered.version || source.warning)
       warnings.push(`来源有变化或不可用：${source.title}`);
   }
+  for (const scope of note.coveredScopes ?? []) {
+    try {
+      checkScopeIdentity(scope, note.courseId, courses);
+    } catch {
+      warnings.push('部分笔记范围的来源已变化，请自行决定是否更新');
+    }
+  }
+  return { ...item, coverageStatus: item.coveredScopes?.length ? 'recorded' : 'unknown', warnings };
+}
+
+function contentVersion(
+  card: z.infer<typeof practiceContentSchema>,
+  createdAt: string,
+): LearningPracticeVersion {
+  const content = practiceContentSchema.parse(card);
+  return {
+    ...content,
+    revision: createHash('sha256').update(JSON.stringify(content)).digest('hex'),
+    createdAt,
+  };
+}
+
+function normalizePractice(card: StoredPractice): StoredPractice {
+  const current = contentVersion(card, card.updatedAt);
+  return {
+    ...card,
+    revision: current.revision,
+    versions: card.versions.some((item) => item.revision === current.revision)
+      ? card.versions
+      : [...card.versions, current],
+  };
+}
+
+function practiceView(card: StoredPractice, courses = getLearningCourses()): LearningPracticeCard {
+  const { root: _root, ...item } = normalizePractice(card);
+  const warnings: string[] = [];
+  const course = courses.find((entry) => entry.id === item.courseId);
+  if (item.scope) {
+    try {
+      checkScopeIdentity(item.scope, item.courseId, courses);
+    } catch {
+      warnings.push('来源已变化或不可用；保留原练习，请自行决定是否更新');
+    }
+  } else if (
+    item.sourceIds.some(
+      (id) => !course?.sources.some((source) => source.sourceId === id && !source.warning),
+    )
+  ) {
+    warnings.push('来源已变化或不可用；保留原练习，请自行决定是否更新');
+  }
+  if (item.verification === 'needs_check') warnings.push('解析待核对');
+  if (item.attempts.some((attempt) => !attempt.revision))
+    warnings.push('部分旧作答未保存当时的题目与答案版本');
   return { ...item, warnings };
 }
 
-function practiceView(card: StoredPractice): LearningPracticeCard {
-  const { root: _root, ...item } = card;
-  return item;
+function checkScopeIdentity(
+  scope: LearningScope,
+  selectedCourseId: number,
+  courses = getLearningCourses(),
+) {
+  if (scope.courseId !== selectedCourseId)
+    throw toolError('INVALID_INPUT', '范围必须属于同一门课程');
+  const course = courses.find((item) => item.id === selectedCourseId);
+  const notes = records('note', storedNoteSchema);
+  for (const item of scope.items) {
+    const current =
+      item.kind === 'source'
+        ? course?.sources.find((source) => source.sourceId === item.id)
+        : notes.find((note) => note.id === item.id && note.courseId === selectedCourseId);
+    const version =
+      current &&
+      ('sourceId' in current
+        ? current.revision
+        : createHash('sha256').update(readFileSync(current.path)).digest('hex'));
+    const path = current && ('sourceId' in current ? current.localPath : current.path);
+    if (
+      !current ||
+      version !== item.version ||
+      path !== item.path ||
+      ('warning' in current && current.warning)
+    )
+      throw toolError('VERSION_CONFLICT', `所选范围已变化，请重新确认：${item.title}`);
+  }
 }
 
 export function queryLearningRecords(
@@ -481,25 +636,26 @@ export function queryLearningRecords(
       .map((item) => noteView(item, courses));
   return records('practice', storedPracticeSchema)
     .filter((item) => mapped.has(item.courseId) && (!course || item.courseId === course))
-    .map(practiceView);
+    .map((item) => practiceView(item, courses));
 }
 
-export function getLearningState(): LearningState {
+export function getLearningState(options: { includePractice?: boolean } = {}): LearningState {
   const state = getLocalCanvasSyncState();
   const courses = getLearningCourses();
   const tasks = queryLearningRecords('tasks', undefined, courses) as LearningTask[];
   const notes = queryLearningRecords('notes', undefined, courses) as LearningNote[];
-  const practice = queryLearningRecords('practice', undefined, courses) as LearningPracticeCard[];
+  const practice =
+    options.includePractice === false
+      ? []
+      : (queryLearningRecords('practice', undefined, courses) as LearningPracticeCard[]);
   const warnings = state ? [] : ['请先在 Canvas 关联本地课程文件夹'];
-  if (tasks.length > 200 || notes.length > 200 || practice.length > 200)
-    warnings.push('学习中心显示每类前 200 条，完整记录可通过学习命令分页查询');
   return {
     root: state?.root ?? null,
     syncedAt: state?.syncedAt ?? null,
     courses,
-    tasks: tasks.sort((a, b) => (a.dueAt ?? 'z').localeCompare(b.dueAt ?? 'z')).slice(0, 200),
-    notes: notes.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 200),
-    practice: practice.sort((a, b) => a.dueAt.localeCompare(b.dueAt)).slice(0, 200),
+    tasks: tasks.sort((a, b) => (a.dueAt ?? 'z').localeCompare(b.dueAt ?? 'z')),
+    notes: notes.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+    practice: practice.sort((a, b) => a.dueAt.localeCompare(b.dueAt)),
     warnings,
     syncHistory: learningSyncHistory(state),
   };
@@ -674,6 +830,23 @@ export async function saveLearningTask(input: unknown): Promise<LearningTask> {
   return taskView(task, currentCourses);
 }
 
+function mergeCoverage(scopes: LearningScope[]): LearningScope[] {
+  const byItemVersion = new Map<string, LearningScope>();
+  for (const scope of scopes)
+    for (const item of scope.items) {
+      const key = `${scope.courseId}:${item.kind}:${item.id}:${item.version}`;
+      const previous = byItemVersion.get(key);
+      byItemVersion.set(
+        key,
+        learningScopeSchema.parse({
+          courseId: scope.courseId,
+          items: [...(previous?.items ?? []), item],
+        }),
+      );
+    }
+  return [...byItemVersion.values()];
+}
+
 export async function saveLearningNote(input: unknown): Promise<LearningNote> {
   const value = saveLearningNoteSchema.parse(input);
   const { course, root } = currentCourse(value.courseId);
@@ -683,6 +856,17 @@ export async function saveLearningNote(input: unknown): Promise<LearningNote> {
   );
   if (extname(path).toLowerCase() !== '.md')
     throw toolError('INVALID_INPUT', '规范笔记须为课程“学习笔记”中的 Markdown 文件');
+  const old = records('note', storedNoteSchema).find(
+    (item) => item.courseId === value.courseId && item.path === path,
+  );
+  const coveredScopes = value.coveredScopes?.flatMap((scope) => {
+    if (scope.courseId !== value.courseId)
+      throw toolError('INVALID_INPUT', '范围必须属于同一门课程');
+    const items = scope.items.filter(
+      (item) => !(item.kind === 'note' && item.id === old?.id && item.path === path),
+    );
+    return items.length ? [{ ...scope, items }] : [];
+  });
   await verifyLearningSources(
     root,
     course,
@@ -694,12 +878,11 @@ export async function saveLearningNote(input: unknown): Promise<LearningNote> {
     if (!source || source.version !== covered.version || source.warning)
       throw toolError('VERSION_CONFLICT', `来源版本尚未核对：${covered.sourceId}`);
   }
+  for (const scope of coveredScopes ?? [])
+    checkScopeIdentity(scope, value.courseId, [verifiedCourse]);
   const before = signature(path);
   const revision = await localCanvasHash(path);
   if (signature(path) !== before) throw toolError('VERSION_CONFLICT', '登记期间笔记发生变化');
-  const old = records('note', storedNoteSchema).find(
-    (item) => item.courseId === value.courseId && item.path === path,
-  );
   const note: StoredNote = {
     ...value,
     id: old?.id ?? randomUUID(),
@@ -707,6 +890,19 @@ export async function saveLearningNote(input: unknown): Promise<LearningNote> {
     root,
     revision,
     signature: before,
+    coveredSources: value.coveredScopes
+      ? [
+          ...new Map(
+            [...(old?.coveredSources ?? []), ...value.coveredSources].map((item) => [
+              item.sourceId,
+              item,
+            ]),
+          ).values(),
+        ]
+      : value.coveredSources,
+    coveredScopes: value.coveredScopes
+      ? mergeCoverage([...(old?.coveredScopes ?? []), ...(coveredScopes ?? [])])
+      : old?.coveredScopes,
     updatedAt: new Date().toISOString(),
   };
   persist('note', note);
@@ -720,49 +916,249 @@ export function saveLearningPractice(input: unknown): LearningPracticeCard {
     value.sourceIds.some((sourceId) => !course.sources.some((item) => item.sourceId === sourceId))
   )
     throw toolError('INVALID_INPUT', '练习来源不在当前课程映射中');
-  const old = value.id
-    ? records('practice', storedPracticeSchema).find(
-        (item) => item.id === value.id && item.courseId === value.courseId,
-      )
-    : undefined;
-  if (value.id && !old) throw toolError('NOT_FOUND', '练习卡不存在');
+  if (!value.sourceIds.length && !value.scope?.items.length)
+    throw toolError('INVALID_INPUT', '练习必须关联课程资料或笔记范围');
+  if (value.scope) checkScopeIdentity(value.scope, value.courseId, [course]);
+  if (Boolean(value.groupId) !== Boolean(value.itemKey))
+    throw toolError('INVALID_INPUT', '练习组与题号必须一起提供');
+  if (
+    value.verification === 'supported' &&
+    value.sourceIds.some((id) =>
+      course.sources.some((source) => source.sourceId === id && source.warning),
+    )
+  )
+    throw toolError('VERSION_CONFLICT', '来源仍有待核对问题，解析不能标记为已核对');
+  if (value.verification === 'supported' && !value.verificationEvidence.trim())
+    throw toolError('INVALID_INPUT', '已核对解析必须保存实际依据；证据不足请选择待核对');
+  const all = records('practice', storedPracticeSchema);
+  const existing = value.id
+    ? all.find((item) => item.id === value.id && item.courseId === value.courseId)
+    : value.groupId && value.itemKey
+      ? all.find(
+          (item) =>
+            item.courseId === value.courseId &&
+            item.groupId === value.groupId &&
+            item.itemKey === value.itemKey,
+        )
+      : undefined;
+  if (value.id && !existing) throw toolError('NOT_FOUND', '练习卡不存在');
+  if (
+    value.groupId &&
+    all.some(
+      (item) =>
+        item.courseId === value.courseId &&
+        item.groupId === value.groupId &&
+        item.itemKey === value.itemKey &&
+        item.id !== existing?.id,
+    )
+  )
+    throw toolError('INVALID_INPUT', '该练习组题号已存在');
+  const old = existing && normalizePractice(existing);
   const now = new Date(Math.max(Date.now(), old ? Date.parse(old.updatedAt) + 1 : 0)).toISOString();
-  const changed = old && (old.prompt !== value.prompt || old.answer !== value.answer);
+  const snapshot = contentVersion(value, now);
+  const changed = old && old.revision !== snapshot.revision;
+  if (old && !changed && old.groupId === value.groupId && old.itemKey === value.itemKey)
+    return practiceView(old, [course]);
   const card: StoredPractice = {
     ...value,
     id: old?.id ?? randomUUID(),
     root,
+    groupId: value.groupId ?? old?.groupId,
+    itemKey: value.itemKey ?? old?.itemKey,
+    revision: snapshot.revision,
+    versions: old?.versions.some((item) => item.revision === snapshot.revision)
+      ? old.versions
+      : [...(old?.versions ?? []), snapshot],
     dueAt: changed ? now : (old?.dueAt ?? now),
     intervalDays: changed ? 0 : (old?.intervalDays ?? 0),
     successfulAttempts: changed ? 0 : (old?.successfulAttempts ?? 0),
     attempts: old?.attempts ?? [],
+    selfReviews: old?.selfReviews ?? [],
+    favorite: old?.favorite ?? false,
+    difficult: old?.difficult ?? false,
     updatedAt: now,
   };
   persist('practice', card);
-  return practiceView(card);
+  return practiceView(card, [course]);
 }
 
 export function submitLearningPracticeAttempt(input: unknown): LearningPracticeCard {
   const value = practiceAttemptSchema.parse(input);
-  const card = records('practice', storedPracticeSchema).find((item) => item.id === value.cardId);
-  if (!card) throw toolError('NOT_FOUND', '练习卡不存在');
+  const record = records('practice', storedPracticeSchema).find((item) => item.id === value.cardId);
+  if (!record) throw toolError('NOT_FOUND', '练习卡不存在');
+  const card = normalizePractice(record);
   if (value.expectedUpdatedAt && value.expectedUpdatedAt !== card.updatedAt)
     throw toolError('VERSION_CONFLICT', '练习题已更新，请重新打开题目后作答');
   currentCourse(card.courseId);
   const now = new Date();
-  card.successfulAttempts = value.outcome === 'good' ? card.successfulAttempts + 1 : 0;
-  card.intervalDays =
-    value.outcome === 'again'
-      ? 0
-      : value.outcome === 'hard'
-        ? 1
-        : Math.min(30, card.intervalDays < 1 ? 1 : card.intervalDays * 2 + 1);
-  card.dueAt = new Date(
-    now.valueOf() + (value.outcome === 'again' ? 10 * 60_000 : card.intervalDays * 86_400_000),
-  ).toISOString();
+  if (value.scheduleNext) {
+    card.successfulAttempts = value.outcome === 'good' ? card.successfulAttempts + 1 : 0;
+    card.intervalDays =
+      value.outcome === 'again'
+        ? 0
+        : value.outcome === 'hard'
+          ? 1
+          : Math.min(30, card.intervalDays < 1 ? 1 : card.intervalDays * 2 + 1);
+    card.dueAt = new Date(
+      now.valueOf() + (value.outcome === 'again' ? 10 * 60_000 : card.intervalDays * 86_400_000),
+    ).toISOString();
+  }
   card.updatedAt = new Date(Math.max(now.valueOf(), Date.parse(card.updatedAt) + 1)).toISOString();
-  const { cardId: _cardId, expectedUpdatedAt: _expectedUpdatedAt, ...attempt } = value;
-  card.attempts.push({ ...attempt, id: randomUUID(), createdAt: card.updatedAt });
+  const {
+    cardId: _cardId,
+    expectedUpdatedAt: _expectedUpdatedAt,
+    scheduleNext: _scheduleNext,
+    ...attempt
+  } = value;
+  card.attempts.push({
+    ...attempt,
+    kind: 'response',
+    revision: card.revision!,
+    id: randomUUID(),
+    createdAt: card.updatedAt,
+  });
+  persist('practice', card);
+  return practiceView(card);
+}
+
+function resultPage<T>(items: T[], offset: number, limit: number): LearningPage<T> {
+  return { items: items.slice(offset, offset + limit), total: items.length, offset, limit };
+}
+
+export function queryLearningNotes(input: unknown): LearningPage<LearningNote> {
+  const value = learningQuerySchema.parse(input);
+  currentCourse(value.courseId);
+  const items = (queryLearningRecords('notes', value.courseId) as LearningNote[])
+    .filter((item) =>
+      `${item.title} ${item.path}`.toLocaleLowerCase().includes(value.query.toLocaleLowerCase()),
+    )
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
+  return resultPage(items, value.offset, value.limit);
+}
+
+function scopesOverlap(first: LearningScope, second: LearningScope) {
+  if (first.courseId !== second.courseId) return false;
+  return first.items.some((a) =>
+    second.items.some((b) => {
+      if (a.kind !== b.kind || a.id !== b.id) return false;
+      if (a.selection.kind === 'all' || b.selection.kind === 'all') return true;
+      const left = a.selection,
+        right = b.selection;
+      if (left.kind === 'pages' && right.kind === 'pages')
+        return left.ranges.some((x) =>
+          right.ranges.some((y) => x.start <= y.end && y.start <= x.end),
+        );
+      if (left.kind === 'sections' && right.kind === 'sections')
+        return left.sectionIds.some((id) => right.sectionIds.includes(id));
+      return false;
+    }),
+  );
+}
+
+export function queryLearningPractice(input: unknown): LearningPage<LearningPracticeSummary> {
+  const value = learningPracticeQuerySchema.parse(input);
+  currentCourse(value.courseId);
+  if (value.scope && value.scope.courseId !== value.courseId)
+    throw toolError('INVALID_INPUT', '范围必须属于当前课程');
+  const items = (queryLearningRecords('practice', value.courseId) as LearningPracticeCard[])
+    .filter(
+      (item) =>
+        (!value.groupId || item.groupId === value.groupId) &&
+        (!value.dueBefore || item.dueAt <= value.dueBefore) &&
+        (!value.sourceId ||
+          item.sourceIds.includes(value.sourceId) ||
+          item.scope?.items.some((source) => source.id === value.sourceId)) &&
+        (value.favorite === undefined || item.favorite === value.favorite) &&
+        (value.difficult === undefined || item.difficult === value.difficult) &&
+        (value.hasHistory === undefined ||
+          Boolean(item.attempts.length || item.selfReviews?.length) === value.hasHistory) &&
+        (!value.scope || Boolean(item.scope && scopesOverlap(item.scope, value.scope))) &&
+        `${item.prompt} ${item.knowledge ?? ''}`
+          .toLocaleLowerCase()
+          .includes(value.query.toLocaleLowerCase()),
+    )
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
+  const page = resultPage(items, value.offset, value.limit);
+  return {
+    ...page,
+    items: page.items.map((item) => {
+      const {
+        answer: _answer,
+        knowledge: _knowledge,
+        strategy: _strategy,
+        pitfalls: _pitfalls,
+        attempts,
+        selfReviews,
+        versions,
+        verificationEvidence: _evidence,
+        intervalDays: _interval,
+        successfulAttempts: _successful,
+        ...summary
+      } = item;
+      return {
+        ...summary,
+        attemptCount: attempts.length,
+        selfReviewCount: selfReviews?.length ?? 0,
+        versionCount: versions?.length ?? 0,
+      };
+    }),
+  };
+}
+
+export function getLearningPractice(input: unknown): LearningPracticeCard {
+  const cardId = z.string().uuid().parse(input);
+  const record = records('practice', storedPracticeSchema).find((item) => item.id === cardId);
+  if (!record) throw toolError('NOT_FOUND', '练习卡不存在');
+  currentCourse(record.courseId);
+  return practiceView(record);
+}
+
+export function saveLearningSelfReview(input: unknown): LearningPracticeCard {
+  const value = learningSelfReviewSchema.parse(input);
+  const record = records('practice', storedPracticeSchema).find((item) => item.id === value.cardId);
+  if (!record) throw toolError('NOT_FOUND', '练习卡不存在');
+  currentCourse(record.courseId);
+  const card = normalizePractice(record);
+  const selectedRevision = value.expectedRevision ?? card.revision!;
+  if (!card.versions.some((version) => version.revision === selectedRevision))
+    throw toolError('VERSION_CONFLICT', '未找到开始作答时的题目版本，请保留作答并重新确认');
+  if (!value.response && !value.rating && !value.errorCause.trim())
+    throw toolError('INVALID_INPUT', '请填写作答、自评或疑问后保存；查看解析不会登记作答');
+  const now = new Date(Math.max(Date.now(), Date.parse(card.updatedAt) + 1)).toISOString();
+  if (value.response)
+    card.attempts.push({
+      id: randomUUID(),
+      kind: 'response',
+      revision: selectedRevision,
+      response: value.response,
+      errorCause: value.errorCause,
+      createdAt: now,
+    });
+  if (value.rating || value.errorCause.trim())
+    card.selfReviews.push({
+      id: randomUUID(),
+      kind: 'self_review',
+      revision: selectedRevision,
+      rating: value.rating,
+      errorCause: value.errorCause,
+      createdAt: now,
+    });
+  card.favorite = value.favorite ?? card.favorite;
+  card.difficult = value.difficult ?? card.difficult;
+  card.updatedAt = now;
+  persist('practice', card);
+  return practiceView(card);
+}
+
+export function setLearningPracticeFlags(input: unknown): LearningPracticeCard {
+  const value = learningPracticeFlagsSchema.parse(input);
+  const record = records('practice', storedPracticeSchema).find((item) => item.id === value.cardId);
+  if (!record) throw toolError('NOT_FOUND', '练习卡不存在');
+  currentCourse(record.courseId);
+  const card = normalizePractice(record);
+  card.favorite = value.favorite ?? card.favorite;
+  card.difficult = value.difficult ?? card.difficult;
+  card.updatedAt = new Date(Math.max(Date.now(), Date.parse(card.updatedAt) + 1)).toISOString();
   persist('practice', card);
   return practiceView(card);
 }

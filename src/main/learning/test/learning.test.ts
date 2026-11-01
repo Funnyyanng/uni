@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   mkdirSync,
   mkdtempSync,
@@ -26,9 +26,15 @@ import { getLocalCanvasSyncState } from '../../canvas/local-sync';
 import { getSource } from '../../canvas/api';
 import { localCanvasSignature } from '../../canvas/local-bindings';
 import * as localBindings from '../../canvas/local-bindings';
+import { onLearningUpdate } from '../events';
 import {
   getLearningCourses,
   getLearningState,
+  getLearningPractice,
+  queryLearningNotes,
+  queryLearningPractice,
+  saveLearningSelfReview,
+  setLearningPracticeFlags,
   inspectLearningFiles,
   refreshLearningSources,
   registerLocalLearningSource,
@@ -657,6 +663,7 @@ describe('learner practice scheduling', () => {
     ).toThrow();
     const retry = submitLearningPracticeAttempt({
       cardId: card.id,
+      scheduleNext: true,
       response: '遗漏条件',
       outcome: 'again',
       errorCause: '忘记独立性假设',
@@ -665,12 +672,14 @@ describe('learner practice scheduling', () => {
     expect(retry.attempts[0]!.errorCause).toBe('忘记独立性假设');
     const good = submitLearningPracticeAttempt({
       cardId: card.id,
+      scheduleNext: true,
       response: '完整定义',
       outcome: 'good',
     });
     expect(good.dueAt).toBe('2026-10-30T00:00:00.000Z');
     const second = submitLearningPracticeAttempt({
       cardId: card.id,
+      scheduleNext: true,
       response: '再次回忆',
       outcome: 'good',
     });
@@ -685,5 +694,322 @@ describe('learner practice scheduling', () => {
     expect(changed.successfulAttempts).toBe(0);
     expect(changed.intervalDays).toBe(0);
     expect(changed.attempts).toHaveLength(3);
+  });
+});
+
+describe('self study records and source ranges', () => {
+  const basic = () => ({
+    courseId: 1,
+    prompt: '说明独立性的适用条件',
+    answer: '只有满足独立性条件才可分解联合概率。',
+    sourceIds: ['file:1'],
+  });
+  const selectedScope = (start = 1, end = 2) => ({
+    courseId: 1,
+    items: [
+      {
+        kind: 'source' as const,
+        id: 'file:1',
+        title: '第一讲',
+        path: join(course, '课件', '第一讲.pdf'),
+        version: hash('source'),
+        selection: { kind: 'pages' as const, ranges: [{ start, end }] },
+      },
+    ],
+  });
+
+  it('saves rich explanations and deduplicates group items without generating attempts', () => {
+    const input = {
+      ...basic(),
+      groupId: 'job-one',
+      itemKey: '1',
+      scope: selectedScope(),
+      knowledge: '独立性定义与适用条件',
+      strategy: '先检验条件，再分解概率',
+      pitfalls: '互斥不等于独立',
+    };
+    const first = saveLearningPractice(input);
+    expect(saveLearningPractice(input)).toEqual(first);
+    expect(queryLearningPractice({ courseId: 1, groupId: 'job-one' }).total).toBe(1);
+    expect(first).toMatchObject({
+      knowledge: input.knowledge,
+      strategy: input.strategy,
+      pitfalls: input.pitfalls,
+      origin: 'generated',
+      verification: 'needs_check',
+      attempts: [],
+      selfReviews: [],
+    });
+    expect(first.versions).toHaveLength(1);
+    expect(queryLearningPractice({ courseId: 1 }).items[0]).toMatchObject({
+      attemptCount: 0,
+      selfReviewCount: 0,
+      versionCount: 1,
+    });
+    expect(queryLearningPractice({ courseId: 1 }).items[0]).not.toHaveProperty('answer');
+    expect(queryLearningPractice({ courseId: 1 }).items[0]).not.toHaveProperty('versions');
+    expect(getLearningState({ includePractice: false }).practice).toEqual([]);
+    expect(() => saveLearningPractice({ ...input, verification: 'supported' })).toThrow('实际依据');
+    const changedScope = selectedScope();
+    changedScope.items[0]!.version = hash('unread source');
+    expect(() => saveLearningPractice({ ...input, scope: changedScope })).toThrow('重新确认');
+  });
+
+  it('publishes local changes once and supports unsubscribing', () => {
+    const listener = vi.fn();
+    const unsubscribe = onLearningUpdate(listener);
+    const card = saveLearningPractice(basic());
+    expect(listener).toHaveBeenCalledWith({ kind: 'practice', id: card.id });
+    unsubscribe();
+    setLearningPracticeFlags({ cardId: card.id, favorite: true });
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps reading, self-review, flags and genuine answers separate without rescheduling', () => {
+    const card = saveLearningPractice(basic());
+    expect(getLearningPractice(card.id).attempts).toEqual([]);
+    const reviewed = saveLearningSelfReview({
+      cardId: card.id,
+      response: '   ',
+      rating: 'question',
+      errorCause: '不清楚假设',
+    });
+    expect(reviewed.attempts).toEqual([]);
+    expect(reviewed.selfReviews).toHaveLength(1);
+    expect(reviewed.dueAt).toBe(card.dueAt);
+    const answered = saveLearningSelfReview({ cardId: card.id, response: '我先验证独立性假设' });
+    expect(answered.attempts).toHaveLength(1);
+    expect(answered.attempts[0]!.outcome).toBeUndefined();
+    expect(answered.selfReviews).toHaveLength(1);
+    expect(answered.dueAt).toBe(card.dueAt);
+    const flagged = setLearningPracticeFlags({ cardId: card.id, favorite: true, difficult: true });
+    expect(flagged.attempts).toHaveLength(1);
+    expect(flagged.selfReviews).toHaveLength(1);
+    expect(
+      queryLearningPractice({ courseId: 1, favorite: true, difficult: true, hasHistory: true })
+        .total,
+    ).toBe(1);
+    expect(getLearningPractice(card.id)).toMatchObject({ favorite: true, difficult: true });
+    expect(() => saveLearningSelfReview({ cardId: card.id, response: '' })).toThrow(
+      '查看解析不会登记',
+    );
+    const legacyCall = submitLearningPracticeAttempt({
+      cardId: card.id,
+      response: '实际作答',
+      outcome: 'good',
+    });
+    expect(legacyCall.dueAt).toBe(card.dueAt);
+    expect(legacyCall.successfulAttempts).toBe(0);
+  });
+
+  it('binds historical answers and later-saved drafts to immutable question versions', () => {
+    const card = saveLearningPractice(basic());
+    saveLearningSelfReview({
+      cardId: card.id,
+      expectedRevision: card.revision,
+      response: '旧题回答',
+    });
+    const changed = saveLearningPractice({
+      ...basic(),
+      id: card.id,
+      prompt: '解释条件概率',
+      answer: '先限定样本空间',
+    });
+    expect(changed.versions).toHaveLength(2);
+    expect(changed.attempts[0]!.revision).toBe(card.revision);
+    expect(changed.versions!.find((item) => item.revision === card.revision)!.answer).toBe(
+      card.answer,
+    );
+    const draft = saveLearningSelfReview({
+      cardId: card.id,
+      expectedRevision: card.revision,
+      response: '旧版本作答草稿',
+    });
+    expect(draft.attempts[1]!.revision).toBe(card.revision);
+    expect(draft.prompt).toBe('解释条件概率');
+    expect(() =>
+      saveLearningSelfReview({
+        cardId: card.id,
+        expectedRevision: hash('not saved'),
+        rating: 'understood',
+      }),
+    ).toThrow('未找到');
+  });
+
+  it('keeps legacy answer revisions unknown and does not mutate records just by opening', () => {
+    const legacy = {
+      ...basic(),
+      id: randomUUID(),
+      root,
+      dueAt: '2026-10-01T00:00:00Z',
+      intervalDays: 3,
+      successfulAttempts: 1,
+      updatedAt: '2026-10-01T00:00:00Z',
+      attempts: [
+        {
+          id: randomUUID(),
+          response: '以前的作答',
+          outcome: 'good',
+          errorCause: '',
+          createdAt: '2026-09-01T00:00:00Z',
+        },
+      ],
+    };
+    const key = `learning:practice:${legacy.id}`;
+    db.prepare('INSERT INTO workspace_settings VALUES (?, ?)').run(key, JSON.stringify(legacy));
+    const card = getLearningPractice(legacy.id);
+    expect(card.origin).toBe('legacy');
+    expect(card.attempts[0]!.revision).toBeNull();
+    expect(card.warnings).toContain('部分旧作答未保存当时的题目与答案版本');
+    expect(
+      JSON.parse(
+        (
+          db.prepare('SELECT value FROM workspace_settings WHERE key=?').get(key) as {
+            value: string;
+          }
+        ).value,
+      ),
+    ).toEqual(legacy);
+  });
+
+  it('filters course and chosen ranges before pagination beyond 200 records', () => {
+    const initial = saveLearningPractice({ ...basic(), scope: selectedScope() });
+    const row = db
+      .prepare('SELECT value FROM workspace_settings WHERE key=?')
+      .get(`learning:practice:${initial.id}`) as { value: string };
+    const template = JSON.parse(row.value);
+    for (let i = 0; i < 220; i++) {
+      const item = {
+        ...template,
+        id: randomUUID(),
+        courseId: i < 210 ? 1 : 2,
+        prompt: `题目 ${i}`,
+      };
+      db.prepare('INSERT INTO workspace_settings VALUES (?, ?)').run(
+        `learning:practice:${item.id}`,
+        JSON.stringify(item),
+      );
+    }
+    const state = getLocalCanvasSyncState()!;
+    state.courses.push({ id: 2, name: '另一门课程', directory: '另一门课程' });
+    state.courseIds.push(2);
+    mkdirSync(join(root, '另一门课程'));
+    expect(getLearningState().practice).toHaveLength(221);
+    const first = queryLearningPractice({ courseId: 1 });
+    expect(first).toMatchObject({ total: 211, offset: 0, limit: 50 });
+    const allIds = [0, 50, 100, 150, 200].flatMap((offset) =>
+      queryLearningPractice({ courseId: 1, offset }).items.map((item) => item.id),
+    );
+    expect(new Set(allIds).size).toBe(211);
+    expect(queryLearningPractice({ courseId: 2 }).total).toBe(10);
+    expect(queryLearningPractice({ courseId: 1, scope: selectedScope(4, 5) }).total).toBe(0);
+    expect(queryLearningPractice({ courseId: 1, scope: selectedScope(2, 3) }).total).toBe(211);
+    expect(queryLearningPractice({ courseId: 1, dueBefore: '2000-01-01T00:00:00Z' }).total).toBe(0);
+  });
+
+  it('preserves partial note coverage and distinguishes legacy coverage from whole-file selection', async () => {
+    const path = join(course, '学习笔记', '范围笔记.md');
+    writeFileSync(path, '第一章与第二章，含用户批注');
+    const input = {
+      courseId: 1,
+      title: '范围笔记',
+      path,
+      coveredSources: [{ sourceId: 'file:1', version: 'version-1' }],
+    };
+    const legacy = await saveLearningNote(input);
+    expect(legacy.coverageStatus).toBe('unknown');
+    await saveLearningNote({ ...input, coveredScopes: [selectedScope(1, 2)] });
+    const updated = await saveLearningNote({ ...input, coveredScopes: [selectedScope(5, 6)] });
+    expect(updated.coverageStatus).toBe('recorded');
+    expect(updated.coveredScopes![0]!.items[0]!.selection).toEqual({
+      kind: 'pages',
+      ranges: [
+        { start: 1, end: 2 },
+        { start: 5, end: 6 },
+      ],
+    });
+    expect(queryLearningNotes({ courseId: 1 }).total).toBe(1);
+    const noteScope = {
+      courseId: 1,
+      items: [
+        {
+          kind: 'note' as const,
+          id: updated.id,
+          title: updated.title,
+          path,
+          version: updated.revision,
+          selection: { kind: 'all' as const },
+        },
+      ],
+    };
+    const practice = saveLearningPractice({ ...basic(), sourceIds: [], scope: noteScope });
+    expect(practice.sourceIds).toEqual([]);
+  });
+
+  it('keeps coverage versions separate when only a new source page range is updated', async () => {
+    const path = join(course, '学习笔记', '版本笔记.md');
+    writeFileSync(path, '第一章和第五章');
+    const input = {
+      courseId: 1,
+      title: '版本笔记',
+      path,
+      coveredSources: [{ sourceId: 'file:1', version: 'version-1' }],
+    };
+    await saveLearningNote({ ...input, coveredScopes: [selectedScope(1, 2)] });
+    const sourcePath = join(course, '课件', '第一讲.pdf');
+    writeFileSync(sourcePath, 'new source');
+    const bindings = localBindings.readLocalCanvasBindings(root);
+    bindings.one!.version = 'version-2';
+    bindings.one!.hash = hash('new source');
+    bindings.one!.signature = localCanvasSignature(sourcePath);
+    localBindings.saveLocalCanvasBindings(root, bindings);
+    source.updatedAt = 'version-2';
+    const nextScope = selectedScope(5, 6);
+    nextScope.items[0]!.version = hash('new source');
+    const updated = await saveLearningNote({
+      ...input,
+      coveredSources: [{ sourceId: 'file:1', version: 'version-2' }],
+      coveredScopes: [nextScope],
+    });
+    expect(updated.coveredScopes).toHaveLength(2);
+    expect(
+      updated.coveredScopes!.find((scope) => scope.items[0]!.version === hash('source'))!.items[0]!
+        .selection,
+    ).toEqual({ kind: 'pages', ranges: [{ start: 1, end: 2 }] });
+    expect(
+      updated.coveredScopes!.find((scope) => scope.items[0]!.version === hash('new source'))!
+        .items[0]!.selection,
+    ).toEqual({ kind: 'pages', ranges: [{ start: 5, end: 6 }] });
+    expect(updated.warnings).toContain('部分笔记范围的来源已变化，请自行决定是否更新');
+  });
+
+  it('treats a selected note being edited as a target, preserving its source coverage', async () => {
+    const path = join(course, '学习笔记', '自更新.md');
+    writeFileSync(path, '旧正文和用户批注');
+    const input = {
+      courseId: 1,
+      title: '自更新',
+      path,
+      coveredSources: [{ sourceId: 'file:1', version: 'version-1' }],
+    };
+    const before = await saveLearningNote({ ...input, coveredScopes: [selectedScope(1, 2)] });
+    const targetScope = {
+      courseId: 1,
+      items: [
+        {
+          kind: 'note' as const,
+          id: before.id,
+          title: before.title,
+          path,
+          version: before.revision,
+          selection: { kind: 'all' as const },
+        },
+      ],
+    };
+    writeFileSync(path, '新正文和保留的用户批注');
+    const after = await saveLearningNote({ ...input, coveredScopes: [targetScope] });
+    expect(after.revision).not.toBe(before.revision);
+    expect(after.coveredScopes).toEqual(before.coveredScopes);
+    expect(after.warnings).toEqual([]);
   });
 });

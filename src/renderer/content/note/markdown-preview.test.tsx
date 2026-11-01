@@ -56,3 +56,55 @@ it('阅读模式渲染标题、表格、公式及同目录图片，并保留安�
   expect(host.querySelector('a[href^="javascript:"]')).toBeNull();
   expect(host.querySelector('[contenteditable]')).toBeNull();
 });
+
+it('keeps each note image rooted in that note even when identical markdown is reused', async () => {
+  const value = '![示例](figures/same.png)';
+  await act(async () =>
+    root.render(
+      <div>
+        <MarkdownPreview
+          entryId="/courses/one/note.md"
+          value={value}
+          scroll={0}
+          onScroll={() => {}}
+        />
+        <MarkdownPreview
+          entryId="/courses/two/note.md"
+          value={value}
+          scroll={0}
+          onScroll={() => {}}
+        />
+      </div>,
+    ),
+  );
+  expect([...host.querySelectorAll('img')].map((image) => image.getAttribute('src'))).toEqual([
+    noteAssetUrl('/courses/one/note.md', 'figures/same.png'),
+    noteAssetUrl('/courses/two/note.md', 'figures/same.png'),
+  ]);
+  await act(async () =>
+    root.render(
+      <MarkdownPreview
+        entryId="/courses/three/note.md"
+        value={value}
+        scroll={0}
+        onScroll={() => {}}
+      />,
+    ),
+  );
+  expect(host.querySelector('img')?.getAttribute('src')).toBe(
+    noteAssetUrl('/courses/three/note.md', 'figures/same.png'),
+  );
+  await act(async () =>
+    root.render(
+      <MarkdownPreview
+        entryId="/courses/four/note.md"
+        value={value}
+        scroll={0}
+        onScroll={() => {}}
+      />,
+    ),
+  );
+  expect(host.querySelector('img')?.getAttribute('src')).toBe(
+    noteAssetUrl('/courses/four/note.md', 'figures/same.png'),
+  );
+});

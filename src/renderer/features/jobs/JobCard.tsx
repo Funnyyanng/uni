@@ -58,7 +58,17 @@ export function JobCard({ job, compact = false }: { job: ExecutionJob; compact?:
       {job.question && (
         <div className="mt-3 rounded-control bg-surface p-3">
           <p className="whitespace-pre-wrap">{job.question}</p>
-          {job.status === 'needs_input' && (
+          {job.requiresScopeConfirmation && job.courseId && (
+            <Button
+              size="sm"
+              onClick={() =>
+                useNavigationStore.getState().openLearningScope(job.courseId!, job.action)
+              }
+            >
+              返回课程重新确认范围
+            </Button>
+          )}
+          {job.status === 'needs_input' && !job.requiresScopeConfirmation && (
             <>
               <textarea
                 aria-label={`补充信息：${job.title}`}
@@ -103,6 +113,22 @@ export function JobCard({ job, compact = false }: { job: ExecutionJob; compact?:
               }}
             >
               打开：{file.path.split(/[\\/]/).at(-1) || file.title}
+            </Button>
+          ))}
+        </div>
+      )}
+      {!!job.resultRefs?.length && (
+        <div className="mt-3 flex flex-wrap gap-2">
+          {job.resultRefs.map((result) => (
+            <Button
+              key={result.groupId}
+              size="sm"
+              variant="outline"
+              onClick={() =>
+                useNavigationStore.getState().openPracticeGroup(result.courseId, result.groupId)
+              }
+            >
+              {result.title}
             </Button>
           ))}
         </div>

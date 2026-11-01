@@ -96,3 +96,23 @@ it('resolves assignment files to their concrete course and existing record', () 
     resolveLearningSelection(state, 'semester', { localPath: '/courses/密码学相邻/文件.pdf' }),
   ).toBeNull();
 });
+
+it('enqueues exact versioned scope and question count for practice', async () => {
+  const scope = {
+    courseId: 7,
+    items: [
+      {
+        kind: 'source' as const,
+        id: 'file:4',
+        title: '分组加密',
+        path: '/courses/密码学/课件/第三讲.pdf',
+        version: 'hash4',
+        selection: { kind: 'pages' as const, ranges: [{ start: 2, end: 4 }] },
+      },
+    ],
+  };
+  await startLearning(course, 'practice', undefined, { scope, practiceCount: 5 });
+  expect(enqueue).toHaveBeenCalledWith(
+    expect.objectContaining({ action: 'practice', title: '分组加密', scope, practiceCount: 5 }),
+  );
+});

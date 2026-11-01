@@ -69,6 +69,7 @@ export async function startLearning(
     title:
       selection?.assignment?.title ||
       target?.title ||
+      selection?.scope?.items.map((item) => item.title).join('、') ||
       selection?.sources?.map((source) => source.title).join('、') ||
       selection?.paths?.map((path) => path.split(/[\\/]/).at(-1)).join('、') ||
       course.name,
@@ -76,5 +77,7 @@ export async function startLearning(
     assignmentId,
     sourceIds: selection?.sources?.map((source) => source.sourceId),
     paths: selection?.paths,
+    scope: selection?.scope,
+    practiceCount: selection?.practiceCount,
   });
 }

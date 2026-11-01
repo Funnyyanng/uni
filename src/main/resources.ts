@@ -131,10 +131,11 @@ export async function prepareDocumentFile(writeInput: (path: string) => Promise<
       join(job, 'document-cache.json'),
       JSON.stringify({ directory: join(app.getPath('userData'), 'document-reading-cache') }),
     );
+    const { builtinSkillsDirectory } = await import('./agent/skills');
     return {
       jobId: basename(job),
       python: documentPython(),
-      script: join(app.getPath('home'), '.dela', 'skills', DOCUMENT_SKILL, 'scripts', 'read.py'),
+      script: join(builtinSkillsDirectory(), DOCUMENT_SKILL, 'scripts', 'read.py'),
       input,
       output: join(job, 'output'),
       cache: { enabled: true, scope: 'content-and-reader-version', results: 'reader-stdout' },

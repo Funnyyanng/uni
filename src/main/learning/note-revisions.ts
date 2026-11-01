@@ -15,6 +15,7 @@ import { TEXT_EDIT_MAX_BYTES } from '../../shared/files';
 import { getLocalCanvasSyncState } from '../canvas/local-sync';
 import { textRevision, writeLocalText } from '../workspace/files';
 import { toolError } from '../../shared/tool-errors';
+import { emitLearningUpdate } from './events';
 
 export const learningNoteTarget = z.object({
   courseId: z.number().int().positive(),
@@ -37,6 +38,13 @@ export const learningNoteUpdate = learningNoteTarget.extend({
 export const learningNoteRestore = learningNoteTarget.extend({
   revision: z.string().regex(/^[a-f0-9]{64}$/),
   expectedRevision: z.string().regex(/^[a-f0-9]{64}$/),
+});
+
+export const learningNoteVersion = learningNoteTarget.extend({
+  revision: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
 });
 
 const versionsSchema = z.array(
@@ -116,6 +124,23 @@ export function inspectLearningNote(raw: unknown) {
   };
 }
 
+export function readLearningNoteVersion(raw: unknown) {
+  const input = learningNoteVersion.parse(raw);
+  const path = notePath(input);
+  const current = noteText(path);
+  const currentRevision = current === null ? null : textRevision(current);
+  if (input.revision === undefined || input.revision === currentRevision) {
+    if (current === null) throw toolError('NOT_FOUND', '笔记文件不存在');
+    return { path, revision: currentRevision!, text: current, current: true };
+  }
+  const version = versions(path).find((item) => item.revision === input.revision);
+  if (!version) throw toolError('NOT_FOUND', '未找到所选笔记版本');
+  const text = noteText(join(historyDirectory(path), `${version.revision}.md`));
+  if (text === null || textRevision(text) !== version.revision)
+    throw toolError('VERSION_CONFLICT', '笔记历史文件与登记版本不一致，未读取或恢复该版本');
+  return { path, ...version, text, current: false };
+}
+
 export function updateLearningNote(raw: unknown) {
   const input = learningNoteUpdate.parse(raw);
   const path = notePath(input);
@@ -153,6 +178,7 @@ export function updateLearningNote(raw: unknown) {
     checkpoint(path, current, input.summary);
     writeLocalText(path, text, input.expectedRevision!);
   } else writeFileSync(path, text, { flag: 'wx' });
+  emitLearningUpdate({ kind: 'note' });
   return { path, revision: textRevision(text), changed: true, undoAvailable: current !== null };
 }
 
@@ -162,10 +188,9 @@ export function restoreLearningNote(raw: unknown) {
   const current = noteText(path);
   if (current === null || textRevision(current) !== input.expectedRevision)
     throw toolError('VERSION_CONFLICT', '笔记已变化，恢复操作未执行；请重新核对当前版本');
-  if (!versions(path).some((item) => item.revision === input.revision))
-    throw toolError('NOT_FOUND', '未找到所选笔记版本');
-  const text = readFileSync(join(historyDirectory(path), `${input.revision}.md`), 'utf8');
+  const { text } = readLearningNoteVersion(input);
   checkpoint(path, current, '恢复前的笔记');
   writeLocalText(path, text, input.expectedRevision);
+  emitLearningUpdate({ kind: 'note' });
   return { path, revision: textRevision(text), restored: true };
 }

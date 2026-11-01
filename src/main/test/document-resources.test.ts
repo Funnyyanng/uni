@@ -1,5 +1,5 @@
 import { mkdtempSync, existsSync } from 'node:fs';
-import { rm, readFile, writeFile } from 'node:fs/promises';
+import { rm, readFile, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { afterAll, beforeEach, expect, it, vi } from 'vitest';
@@ -75,6 +75,21 @@ it('reads a snapshot and never removes the original workspace document', async (
   expect(await readFile(job.input, 'utf8')).toBe('original document');
   await releaseDocumentResource(job.jobId);
   expect(await readFile(source, 'utf8')).toBe('edited after preparation');
+});
+
+it('uses the active restored skill directory when preparing documents after a restore', async () => {
+  const restored = join(profile.root, 'restored-skills');
+  const marker = join(profile.root, 'restore-info.json');
+  await mkdir(restored);
+  await writeFile(marker, '{}');
+  try {
+    const job = await prepareDocumentResource({ type: 'attachment', messageId: 1, part: '1' });
+    expect(job.script).toBe(join(restored, 'document-reading', 'scripts', 'read.py'));
+    await releaseDocumentResource(job.jobId);
+  } finally {
+    await rm(marker);
+    await rm(restored, { recursive: true });
+  }
 });
 
 it('rejects cleanup traversal and checks the dependency before acquiring files', async () => {

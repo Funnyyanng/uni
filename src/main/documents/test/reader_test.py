@@ -272,6 +272,7 @@ class ReaderTests(unittest.TestCase):
             indexed = self.run_reader(source, "--outline")
         outline = json.loads(Path(indexed["outline"]).read_text())
         self.assertEqual(outline["unitCount"], 2)
+        self.assertEqual(outline["units"][1]["sectionTitle"], "Second chapter")
         result = self.run_reader(source, "--sections", "2")
         content = Path(result["content"]).read_text()
         self.assertNotIn("First chapter", content)
@@ -279,6 +280,25 @@ class ReaderTests(unittest.TestCase):
         self.assertIn("Beta", content)
         self.assertIn("42", content)
         self.assertIn("|", content)
+
+    def test_explicit_chapters_keep_all_chunks_without_inventing_titles_from_code_or_lists(self):
+        source = self.root / "notes.md"
+        source.write_text("# Actual chapter\n" + "long explanation\n" * 1000 + "```python\n# code comment\n```\n1. List item\n2. Another item\n\nNext chapter\n============\nending", encoding="utf-8")
+        indexed = self.run_reader(source, "--outline")
+        units = json.loads(Path(indexed["outline"]).read_text())["units"]
+        titles = {unit.get("sectionTitle") for unit in units}
+        self.assertEqual(titles, {"# Actual chapter", "Next chapter"})
+        first = [unit for unit in units if unit["sectionTitle"] == "# Actual chapter"]
+        self.assertGreater(len(first), 1)
+        self.assertEqual({unit["sectionStart"] for unit in first}, {1})
+        selected = ",".join(str(unit["number"]) for unit in first)
+        result = self.run_reader(source, "--sections", selected)
+        content = Path(result["content"]).read_text()
+        self.assertIn("# code comment", content)
+        self.assertNotIn("Next chapter", content)
+        source.write_text("Ordinary untitled paragraph\n" * 1000, encoding="utf-8")
+        indexed = self.run_reader(source, "--outline")
+        self.assertTrue(all("sectionTitle" not in unit for unit in json.loads(Path(indexed["outline"]).read_text())["units"]))
 
     def test_chapter_images_never_overwrite_previous_extraction(self):
         source = self.pptx()

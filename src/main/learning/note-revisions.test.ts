@@ -9,7 +9,13 @@ vi.mock('electron', () => ({ app: { getPath: () => join(fixture.root, 'private')
 vi.mock('../canvas/local-sync', () => ({
   getLocalCanvasSyncState: () => ({ root: fixture.root, courses: [{ id: 1, directory: '金融' }] }),
 }));
-import { inspectLearningNote, updateLearningNote, restoreLearningNote } from './note-revisions';
+import {
+  inspectLearningNote,
+  updateLearningNote,
+  restoreLearningNote,
+  readLearningNoteVersion,
+} from './note-revisions';
+import { onLearningUpdate } from './events';
 
 const target = { courseId: 1, path: '学习笔记/第二章.md' };
 const file = () => join(fixture.root, '金融', target.path);
@@ -112,4 +118,29 @@ it('创建新笔记必须明确不存在，恢复时也检查用户的新修改'
     }),
   ).toThrow('笔记已变化');
   expect(readFileSync(file(), 'utf8')).toBe('用户新写的内容');
+});
+
+it('reads the selected historical text for comparison and checkpoints the current text before restore', () => {
+  const original = readLearningNoteVersion(target);
+  const updates = vi.fn();
+  const unsubscribe = onLearningUpdate(updates);
+  const changed = updateLearningNote({
+    ...target,
+    expectedRevision: original.revision,
+    edits: [{ before: '旧式', after: '新式' }],
+    summary: '只更新公式',
+  });
+  const historical = readLearningNoteVersion({ ...target, revision: original.revision });
+  expect(historical.text).toBe(original.text);
+  expect(historical.current).toBe(false);
+  expect(readLearningNoteVersion(target).text).toContain('新式');
+  restoreLearningNote({
+    ...target,
+    revision: original.revision,
+    expectedRevision: changed.revision,
+  });
+  expect(readLearningNoteVersion({ ...target, revision: changed.revision }).text).toContain('新式');
+  expect(readLearningNoteVersion(target).text).toContain('我的批注');
+  expect(updates).toHaveBeenCalledTimes(2);
+  unsubscribe();
 });

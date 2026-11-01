@@ -26,7 +26,7 @@ import { showToast } from '../../app/toasts';
 import { cn } from '../../lib/utils';
 import type { LearningAction, LearningSelection } from './learning-prompt';
 import { startLearning } from './start-learning';
-import { PracticeReview } from './PracticeReview';
+import { LearningStudyPanel } from './LearningStudyPanel';
 import { CanvasAssignments } from './CanvasAssignments';
 import { LearningJobProgress } from './LearningJobProgress';
 import { useLearningJobs } from './learning-jobs';
@@ -71,9 +71,9 @@ export function LearningView() {
   const startingRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
-  const [now, setNow] = useState(Date.now);
-  const [selectedSources, setSelectedSources] = useState<string[]>([]);
-  const [sourceQuery, setSourceQuery] = useState('');
+  const [learningRefresh, setLearningRefresh] = useState(0);
+  const [group, setGroup] = useState<{ courseId: number; groupId: string } | null>(null);
+  const practiceRequest = useNavigationStore((value) => value.practiceRequest);
   const finishedJobs = useLearningJobs((value) =>
     value.jobs
       .filter((job) => job.finishedAt !== null)
@@ -81,10 +81,18 @@ export function LearningView() {
       .join('|'),
   );
 
+  useEffect(
+    () => window.dela?.learning.onUpdate(() => setLearningRefresh((value) => value + 1)),
+    [],
+  );
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
-    return () => window.clearInterval(timer);
-  }, []);
+    if (!practiceRequest) return;
+    setCourseId(practiceRequest.courseId);
+    localStorage.setItem('learning:last-course', String(practiceRequest.courseId));
+    setGroup(practiceRequest.groupId ? practiceRequest : null);
+    setTab(practiceRequest.tab ?? '练习');
+    useNavigationStore.getState().consumePracticeRequest();
+  }, [practiceRequest]);
 
   useEffect(() => {
     const api = window.dela?.learning;
@@ -92,7 +100,7 @@ export function LearningView() {
     let active = true;
     setLoading(true);
     void api
-      .getState()
+      .getState({ includePractice: false })
       .then((next) => {
         if (active) {
           setState(next);
@@ -108,7 +116,7 @@ export function LearningView() {
     return () => {
       active = false;
     };
-  }, [reload, finishedJobs]);
+  }, [reload, finishedJobs, learningRefresh]);
 
   if (!window.dela?.learning) {
     return (
@@ -121,33 +129,6 @@ export function LearningView() {
 
   const course = state?.courses.find((item) => item.id === courseId) ?? state?.courses[0];
   const tasks = state?.tasks.filter((item) => item.courseId === course?.id) ?? [];
-  const notes = state?.notes.filter((item) => item.courseId === course?.id) ?? [];
-  const materials =
-    course?.sources.filter(
-      (source) =>
-        source.kind !== 'assignment' &&
-        source.kind !== 'quiz' &&
-        !source.sourceId.startsWith('assignment:') &&
-        !source.sourceId.startsWith('quiz:'),
-    ) ?? [];
-  const selectedMaterials = materials.filter((source) => selectedSources.includes(source.sourceId));
-  const visibleMaterials = materials.filter((source) =>
-    source.title.toLocaleLowerCase().includes(sourceQuery.trim().toLocaleLowerCase()),
-  );
-  const coveredSources = new Set(
-    notes.flatMap((note) => note.coveredSources.map((source) => source.sourceId)),
-  );
-  const uncoveredSources =
-    course?.sources.filter(
-      (source) =>
-        source.localPath?.replaceAll('\\', '/').includes('/课件/') &&
-        !coveredSources.has(source.sourceId),
-    ) ?? [];
-  const practice = state?.practice.filter((item) => item.courseId === course?.id) ?? [];
-  const due = practice.filter((item) => Date.parse(item.dueAt) <= now);
-  const upcoming = practice
-    .filter((item) => Date.parse(item.dueAt) > now)
-    .sort((a, b) => a.dueAt.localeCompare(b.dueAt));
   const syncHistory = state?.syncHistory;
   const historyGroups = syncHistory
     ? [
@@ -210,8 +191,7 @@ export function LearningView() {
                   onChange={(event) => {
                     localStorage.setItem('learning:last-course', event.target.value);
                     setCourseId(Number(event.target.value));
-                    setSelectedSources([]);
-                    setSourceQuery('');
+                    setGroup(null);
                   }}
                   value={course?.id ?? ''}
                 >
@@ -377,14 +357,14 @@ export function LearningView() {
                   label: '整理笔记',
                   icon: BookOpen,
                   description: '选择一份或多份资料，一键整理笔记',
-                  detail: `${notes.length} 份已登记笔记`,
+                  detail: '选择章节或页码，保留已有笔记与批注',
                 },
                 {
                   action: 'study' as const,
-                  label: '带我学习',
+                  label: '自学练习',
                   icon: GraduationCap,
-                  description: '讲解、提问、反馈，把理解落到练习',
-                  detail: `${due.length} 道练习到期`,
+                  description: '按所选范围练习，可直接查看详细解析',
+                  detail: '可在纸上作答，自主记录理解情况',
                 },
               ].map(({ action, label, icon: Icon, description, detail }) => (
                 <button
@@ -394,7 +374,7 @@ export function LearningView() {
                   onClick={() => {
                     if (action === 'assignment') setTab('作业');
                     else if (action === 'notes') setTab('笔记');
-                    else void start(action);
+                    else setTab('练习');
                   }}
                   type="button"
                 >
@@ -522,196 +502,23 @@ export function LearningView() {
                 </section>
               </details>
             )}
-            {tab === '笔记' && (
-              <section aria-label="课程笔记" className="space-y-3">
-                {materials.length > 0 && (
-                  <section
-                    aria-label="选择笔记资料"
-                    className="space-y-3 rounded-card border border-line p-4"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div>
-                        <h2 className="text-15 font-medium">选择要整理的资料</h2>
-                        <p className="mt-1 text-xs text-ink-3">
-                          可选一份或多份，自动沿用相关的已有笔记。
-                        </p>
-                      </div>
-                      <Button
-                        disabled={starting || selectedMaterials.length === 0}
-                        onClick={() =>
-                          void start('notes', undefined, { sources: selectedMaterials })
-                        }
-                        size="sm"
-                        variant="outline"
-                      >
-                        整理所选笔记
-                      </Button>
-                    </div>
-                    <input
-                      aria-label="筛选笔记资料"
-                      className="h-8 w-full rounded-control bg-field px-3 text-13 shadow-hairline outline-none focus-visible:outline-2 focus-visible:outline-bui-accent"
-                      placeholder="搜索资料名称…"
-                      value={sourceQuery}
-                      onChange={(event) => setSourceQuery(event.target.value)}
-                    />
-                    <div className="max-h-64 space-y-1 overflow-y-auto">
-                      {visibleMaterials.map((source) => (
-                        <label
-                          className="flex cursor-pointer items-start gap-3 rounded-control px-2 py-2 hover:bg-hover"
-                          key={source.sourceId}
-                        >
-                          <input
-                            type="checkbox"
-                            aria-label={`选择资料：${source.title}`}
-                            className="mt-0.5 size-4 shrink-0 accent-bui-accent"
-                            checked={selectedSources.includes(source.sourceId)}
-                            onChange={(event) =>
-                              setSelectedSources((previous) =>
-                                event.target.checked
-                                  ? [...previous, source.sourceId]
-                                  : previous.filter((id) => id !== source.sourceId),
-                              )
-                            }
-                          />
-                          <span className="min-w-0 text-13">
-                            <span className="block break-words">{source.title}</span>
-                            <span className="mt-0.5 block text-xs text-ink-3">
-                              {coveredSources.has(source.sourceId) ? '已有相关笔记' : '尚未整理'}
-                            </span>
-                          </span>
-                        </label>
-                      ))}
-                      {!visibleMaterials.length && (
-                        <p className="py-3 text-xs text-ink-3">没有匹配的资料</p>
-                      )}
-                    </div>
-                    <div className="flex items-center justify-between text-xs text-ink-3">
-                      <p aria-live="polite">已选 {selectedMaterials.length} 份资料</p>
-                      {selectedMaterials.length > 0 && (
-                        <button
-                          className="hover:underline"
-                          onClick={() => setSelectedSources([])}
-                          type="button"
-                        >
-                          清空选择
-                        </button>
-                      )}
-                    </div>
-                  </section>
-                )}
-                {uncoveredSources.length > 0 && (
-                  <details className="rounded-card border border-line bg-inset p-4">
-                    <summary className="cursor-pointer text-13 font-medium focus-visible:outline-2 focus-visible:outline-bui-accent">
-                      尚未纳入笔记的资料 · {uncoveredSources.length} 份
-                    </summary>
-                    <p className="mt-1 text-xs text-ink-3">
-                      可在继续整理时选择补充；参考资料也可以保留原样。
-                    </p>
-                    <ul className="mt-3 space-y-1">
-                      {uncoveredSources.map((source) => (
-                        <li key={source.sourceId}>
-                          <button
-                            className="flex w-full items-center justify-between gap-2 rounded-control px-2 py-1.5 text-left text-13 text-ink-2 hover:bg-hover focus-visible:outline-2 focus-visible:outline-bui-accent"
-                            onClick={() => openFile(course, source.localPath!)}
-                            type="button"
-                          >
-                            <span className="min-w-0 truncate">{source.title}</span>
-                            <ArrowUpRight className="size-3.5 shrink-0" />
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  </details>
-                )}
-                {!notes.length ? (
-                  <EmptyState
-                    text="还没有课程笔记"
-                    detail="勾选上方资料，再点击「整理所选笔记」。本地文件也可从项目文件列表直接开始。"
-                  />
-                ) : (
-                  notes.map((note) => (
-                    <article
-                      className="space-y-3 rounded-card border border-line p-5"
-                      key={note.id}
-                    >
-                      <div className="flex items-start gap-3">
-                        <BookOpen className="mt-0.5 size-5 text-ink-3" />
-                        <div className="min-w-0 flex-1">
-                          <h2 className="text-15 font-medium">{note.title}</h2>
-                          <p className="mt-1 text-xs text-ink-3">
-                            覆盖 {note.coveredSources.length} 份资料 · 更新于{' '}
-                            {dateLabel(note.updatedAt)}
-                          </p>
-                        </div>
-                      </div>
-                      <Warnings values={note.warnings} />
-                      <div className="flex justify-end gap-2">
-                        <Button
-                          disabled={starting}
-                          onClick={() => void start('notes', note)}
-                          size="sm"
-                          variant="ghost"
-                        >
-                          {note.warnings.length ? '核对来源并更新' : '继续整理'}
-                        </Button>
-                        <Button
-                          onClick={() => openFile(course, note.path)}
-                          size="sm"
-                          variant="outline"
-                        >
-                          打开笔记
-                          <ArrowUpRight className="size-3.5" />
-                        </Button>
-                      </div>
-                    </article>
-                  ))
-                )}
-              </section>
-            )}
-            {tab === '练习' && (
-              <section aria-label="课程练习" className="space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="text-15 font-medium">今天待复习 · {due.length} 题</h2>
-                  {upcoming[0] && (
-                    <p className="text-xs text-ink-3">下一次复习 {dateLabel(upcoming[0].dueAt)}</p>
-                  )}
-                </div>
-                {!due.length ? (
-                  <EmptyState
-                    text={practice.length ? '到期练习已完成' : '还没有练习题'}
-                    detail={
-                      practice.length
-                        ? '可以回顾笔记，或点击「带我学习」继续一个新主题。'
-                        : '点击「带我学习」，从讲解到独立作答，逐步建立练习记录。'
-                    }
-                  />
-                ) : (
-                  due.map((card) => (
-                    <PracticeReview
-                      card={card}
-                      key={card.id}
-                      onSubmit={async (input) => {
-                        const next = await window.dela!.learning.submitPracticeAttempt(input);
-                        setState(next);
-                        showToast({ variant: 'success', title: '已记录作答，下一次复习已安排' });
-                      }}
-                    />
-                  ))
-                )}
-              </section>
+            {tab !== '作业' && (
+              <LearningStudyPanel
+                key={course.id}
+                course={course}
+                tab={tab}
+                onTabChange={setTab}
+                start={start}
+                starting={starting}
+                refresh={reload + learningRefresh + finishedJobs.length}
+                groupId={group?.courseId === course.id ? group.groupId : undefined}
+                onClearGroup={() => setGroup(null)}
+                openFile={openFile}
+              />
             )}
           </>
         )}
       </div>
-    </div>
-  );
-}
-
-function EmptyState({ text, detail }: { text: string; detail: string }) {
-  return (
-    <div className="rounded-card border border-dashed border-line px-5 py-10 text-center">
-      <p className="text-13 font-medium text-ink-2">{text}</p>
-      <p className="mt-2 text-xs leading-relaxed text-ink-3">{detail}</p>
     </div>
   );
 }

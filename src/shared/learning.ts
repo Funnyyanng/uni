@@ -1,3 +1,5 @@
+import type { LearningScope, LearningScopeOutline } from './learning-scope';
+
 export interface LearningSource {
   sourceId: string;
   title: string;
@@ -62,6 +64,8 @@ export interface LearningNote {
   path: string;
   revision: string;
   coveredSources: { sourceId: string; version: string }[];
+  coveredScopes?: LearningScope[];
+  coverageStatus?: 'recorded' | 'unknown';
   updatedAt: string;
   warnings: string[];
 }
@@ -69,7 +73,35 @@ export interface LearningNote {
 export interface LearningPracticeAttempt {
   id: string;
   response: string;
-  outcome: 'again' | 'hard' | 'good';
+  outcome?: 'again' | 'hard' | 'good';
+  errorCause: string;
+  createdAt: string;
+  revision?: string | null;
+  kind?: 'response';
+}
+
+export interface LearningPracticeVersion {
+  revision: string;
+  prompt: string;
+  answer: string;
+  knowledge: string;
+  strategy: string;
+  pitfalls: string;
+  sourceIds: string[];
+  scope?: LearningScope;
+  origin: 'teacher' | 'generated' | 'legacy';
+  verification: 'supported' | 'needs_check';
+  verificationEvidence: string;
+  createdAt: string;
+}
+
+export type LearningSelfRating = 'understood' | 'question' | 'retry';
+
+export interface LearningSelfReview {
+  id: string;
+  kind: 'self_review';
+  revision: string | null;
+  rating?: LearningSelfRating;
   errorCause: string;
   createdAt: string;
 }
@@ -80,6 +112,21 @@ export interface LearningPracticeCard {
   prompt: string;
   answer: string;
   sourceIds: string[];
+  knowledge?: string;
+  strategy?: string;
+  pitfalls?: string;
+  groupId?: string;
+  itemKey?: string;
+  origin?: 'teacher' | 'generated' | 'legacy';
+  verification?: 'supported' | 'needs_check';
+  verificationEvidence?: string;
+  scope?: LearningScope;
+  revision?: string;
+  versions?: LearningPracticeVersion[];
+  selfReviews?: LearningSelfReview[];
+  favorite?: boolean;
+  difficult?: boolean;
+  warnings?: string[];
   dueAt: string;
   intervalDays: number;
   successfulAttempts: number;
@@ -87,12 +134,77 @@ export interface LearningPracticeCard {
   updatedAt: string;
 }
 
+export type LearningPracticeSummary = Pick<
+  LearningPracticeCard,
+  | 'id'
+  | 'courseId'
+  | 'prompt'
+  | 'sourceIds'
+  | 'scope'
+  | 'groupId'
+  | 'itemKey'
+  | 'origin'
+  | 'verification'
+  | 'revision'
+  | 'favorite'
+  | 'difficult'
+  | 'dueAt'
+  | 'updatedAt'
+  | 'warnings'
+> & { attemptCount: number; selfReviewCount: number; versionCount: number };
+
 export interface PracticeAttemptInput {
   cardId: string;
   expectedUpdatedAt?: string;
   response: string;
-  outcome: LearningPracticeAttempt['outcome'];
+  outcome: NonNullable<LearningPracticeAttempt['outcome']>;
   errorCause?: string;
+  scheduleNext?: boolean;
+}
+
+export interface LearningPage<T> {
+  items: T[];
+  total: number;
+  offset: number;
+  limit: number;
+}
+
+export interface LearningQuery {
+  courseId: number;
+  offset?: number;
+  limit?: number;
+  query?: string;
+}
+
+export interface LearningPracticeQuery extends LearningQuery {
+  groupId?: string;
+  sourceId?: string;
+  scope?: LearningScope;
+  favorite?: boolean;
+  difficult?: boolean;
+  hasHistory?: boolean;
+  dueBefore?: string;
+}
+
+export interface LearningSelfReviewInput {
+  cardId: string;
+  expectedRevision?: string;
+  rating?: LearningSelfRating;
+  response?: string;
+  errorCause?: string;
+  favorite?: boolean;
+  difficult?: boolean;
+}
+
+export interface LearningPracticeFlagsInput {
+  cardId: string;
+  favorite?: boolean;
+  difficult?: boolean;
+}
+
+export interface LearningUpdate {
+  kind: 'note' | 'practice' | 'task' | 'sources';
+  id?: string;
 }
 
 export interface LearningState {
@@ -112,6 +224,38 @@ export interface LearningState {
 }
 
 export interface LearningApi {
-  getState(): Promise<LearningState>;
+  getState(options?: { includePractice?: boolean }): Promise<LearningState>;
+  queryNotes(input: LearningQuery): Promise<LearningPage<LearningNote>>;
+  queryPractice(input: LearningPracticeQuery): Promise<LearningPage<LearningPracticeSummary>>;
+  getPractice(id: string): Promise<LearningPracticeCard>;
+  inspectScopeItem(input: {
+    courseId: number;
+    kind: 'source' | 'note';
+    id: string;
+  }): Promise<LearningScopeOutline>;
+  inspectNote(input: { courseId: number; path: string }): Promise<{
+    path: string;
+    exists: boolean;
+    revision: string | null;
+    bytes: number;
+    versions: { revision: string; savedAt: string; summary: string }[];
+  }>;
+  readNoteVersion(input: { courseId: number; path: string; revision?: string }): Promise<{
+    path: string;
+    revision: string;
+    text: string;
+    current: boolean;
+    savedAt?: string;
+    summary?: string;
+  }>;
+  restoreNote(input: {
+    courseId: number;
+    path: string;
+    revision: string;
+    expectedRevision: string;
+  }): Promise<{ path: string; revision: string; restored: boolean }>;
+  saveSelfReview(input: LearningSelfReviewInput): Promise<LearningPracticeCard>;
+  setPracticeFlags(input: LearningPracticeFlagsInput): Promise<LearningPracticeCard>;
+  onUpdate(listener: (event: LearningUpdate) => void): () => void;
   submitPracticeAttempt(input: PracticeAttemptInput): Promise<LearningState>;
 }

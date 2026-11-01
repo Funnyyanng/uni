@@ -8,6 +8,8 @@ import {
   inspectLearningFiles,
   inspectLearningFilesSchema,
   practiceAttemptSchema,
+  learningSelfReviewSchema,
+  saveLearningSelfReview,
   queryLearningRecords,
   refreshLearningSources,
   registerLocalLearningSource,
@@ -62,20 +64,24 @@ export const learningTools = {
     },
   ),
   query_learning_records: tool(
-    '分页查询任务、规范笔记或复习题。列表只返回概况；提供 id 返回一条完整记录。练习的参考答案仅在提供 id 时返回，只有用户实际作答才登记尝试。',
+    '分页查询任务、规范笔记或复习题。列表只返回概况；提供 id 返回一条完整记录；practice 可用 groupId 查询任务题组及稳定 itemKey。练习的参考答案仅在提供 id 时返回，只有用户实际作答才登记尝试。',
     z
       .object({
         kind: z.enum(['tasks', 'notes', 'practice']),
         courseId: courseId.optional(),
         id: z.string().uuid().optional(),
+        groupId: z.string().min(1).max(200).optional(),
         query,
         offset,
         limit,
       })
       .strict(),
-    ({ kind, courseId, id, query, offset, limit }) => {
+    ({ kind, courseId, id, groupId, query, offset, limit }) => {
       const records = queryLearningRecords(kind, courseId).filter(
-        (item) => (!id || item.id === id) && match(JSON.stringify(item), query),
+        (item) =>
+          (!id || item.id === id) &&
+          (!groupId || ('groupId' in item && item.groupId === groupId)) &&
+          match(JSON.stringify(item), query),
       );
       const items = id
         ? records
@@ -104,6 +110,13 @@ export const learningTools = {
               id: item.id,
               courseId: item.courseId,
               prompt: item.prompt,
+              groupId: item.groupId,
+              itemKey: item.itemKey,
+              revision: item.revision,
+              verification: item.verification,
+              origin: item.origin,
+              detailedExplanation: Boolean(item.knowledge && item.strategy && item.pitfalls),
+              selfReviews: item.selfReviews?.length ?? 0,
               dueAt: item.dueAt,
               attempts: item.attempts.length,
               lastErrorCause: item.attempts.at(-1)?.errorCause ?? '',
@@ -128,19 +141,24 @@ export const learningTools = {
     saveLearningTask,
   ),
   save_learning_note: tool(
-    '登记已有规范笔记及其已覆盖来源版本；不写入笔记正文、不增加掌握程度。路径须在课程“学习笔记”内；更新笔记使用受保护笔记命令，再重新核对覆盖来源。',
+    '登记已有规范笔记及其已覆盖来源版本与 coveredScopes 实际页段/章节；未提供范围的旧记录仅表示文件关联，不代表整份覆盖；不写入笔记正文、不增加掌握程度。路径须在课程“学习笔记”内；更新笔记使用受保护笔记命令，再重新核对覆盖来源。',
     saveLearningNoteSchema,
     saveLearningNote,
   ),
   save_learning_practice: tool(
-    '创建或更新有来源的复习题和参考答案。新题立即到期，生成题目或笔记不会登记尝试或掌握；修改题面/答案重置复习间隔，保留实际尝试记录。',
+    '创建或更新有来源范围的自学练习。knowledge、strategy、answer、pitfalls 分别为知识点讲解、解题思路、完整答案步骤、易错点，支持 Markdown。groupId+itemKey 在同课程内幂等；origin 区分教师原题与自拟题；verification 默认为 needs_check，supported 必须有实际 verificationEvidence。保留题目和答案历史版本及真实作答；生成不代表作答或掌握，不创建每日任务。',
     saveLearningPracticeSchema,
     saveLearningPractice,
   ),
   submit_learning_practice_attempt: tool(
-    '记录用户实际给出的答案、本人反馈 again/hard/good 和错误原因，安排下次复习。禁止把 Agent 生成的答案作为用户尝试；该反馈不等于客观正确性或掌握认定。',
+    '记录用户实际给出的答案、本人反馈 again/hard/good 和错误原因。默认不改变复习日期；仅用户明确要求安排下次复习时才传 scheduleNext:true。禁止把 Agent 生成的答案作为用户尝试；该反馈不等于客观正确性或掌握认定。',
     practiceAttemptSchema,
     submitLearningPracticeAttempt,
+  ),
+  save_learning_self_review: tool(
+    '仅保存用户主动提供的真实作答或自查反馈，不评分、不修改复习日期。response 可留空；没有作答时只能登记自查。rating 为 understood/question/retry，未提供时不推断。禁止把生成答案或阅读解析当作用户作答或已理解。expectedRevision 可绑定用户开始作答时已保存的历史版本。',
+    learningSelfReviewSchema,
+    saveLearningSelfReview,
   ),
   ...noteRevisionTools,
 } satisfies Record<string, AgentTool>;

@@ -6,6 +6,9 @@ const mock = vi.hoisted(() => ({
   ask: vi.fn(),
   cancel: vi.fn(),
   fresh: vi.fn(),
+  validateScope: vi.fn(),
+  records: vi.fn(),
+  notes: [] as unknown[],
   listeners: new Set<(event: RunEvent) => void>(),
 }));
 vi.mock('electron', () => ({
@@ -16,6 +19,7 @@ vi.mock('../database', () => ({ getDatabase: () => mock.db }));
 vi.mock('../workspace/api', () => ({ projectDirectory: () => '/project' }));
 vi.mock('../learning', () => ({
   refreshLearningSources: async () => {},
+  queryLearningRecords: mock.records,
   getLearningState: () => ({
     courses: [
       {
@@ -28,9 +32,10 @@ vi.mock('../learning', () => ({
       },
     ],
     tasks: [],
-    notes: [],
+    notes: mock.notes,
   }),
 }));
+vi.mock('../learning/scope', () => ({ validateLearningScope: mock.validateScope }));
 vi.mock('../canvas/local-sync', () => ({
   syncLocalCanvas: vi.fn(async () => ({ failed: [], conflicts: [] })),
 }));
@@ -82,6 +87,9 @@ beforeEach(async () => {
   db = new DatabaseSync(':memory:');
   mock.db = db;
   mock.ask.mockResolvedValue(result);
+  mock.validateScope.mockResolvedValue({ valid: true });
+  mock.records.mockReturnValue([]);
+  mock.notes = [];
   mock.fresh.mockResolvedValue({
     connected: true,
     syncedAt: 'now',
@@ -314,4 +322,181 @@ it('replays persisted terminal notifications on startup without changing their i
   expect(mock.ask).toHaveBeenCalledOnce();
   jobs.initializeJobs({ onTerminal: notify });
   expect(notify).toHaveBeenCalledTimes(3);
+});
+
+const practiceInput = {
+  domain: 'learning' as const,
+  projectId,
+  courseId: 7,
+  title: '所选范围练习',
+  action: 'practice',
+  practiceCount: 2,
+  scope: {
+    courseId: 7,
+    items: [
+      {
+        kind: 'note' as const,
+        id: 'note-one',
+        title: '第一章',
+        path: '/project/课程/学习笔记/第一章.md',
+        version: 'a'.repeat(64),
+        selection: { kind: 'sections' as const, sectionIds: ['section-1'] },
+      },
+      {
+        kind: 'note' as const,
+        id: 'note-two',
+        title: '第二章',
+        path: '/project/课程/学习笔记/第二章.md',
+        version: 'b'.repeat(64),
+        selection: { kind: 'pages' as const, ranges: [{ start: 2, end: 4 }] },
+      },
+    ],
+  },
+};
+
+it('deduplicates selected ranges, validates before a model call, and opens a persisted practice group', async () => {
+  let finish!: (r: WorkspaceChat) => void;
+  mock.ask.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const first = jobs.enqueueJob(practiceInput);
+  const duplicate = jobs.enqueueJob({
+    ...practiceInput,
+    scope: { ...practiceInput.scope, items: [...practiceInput.scope.items].reverse() },
+  });
+  expect(duplicate.id).toBe(first.id);
+  await vi.waitFor(() => expect(mock.ask).toHaveBeenCalledOnce());
+  expect(mock.validateScope).toHaveBeenCalledWith(practiceInput.scope);
+  expect(mock.ask.mock.calls[0]?.[1].text).toContain(`groupId=${first.id}`);
+  expect(mock.ask.mock.calls[0]?.[1].text).toContain('"start":2,"end":4');
+  mock.records.mockReturnValue(
+    [1, 2].map((n) => ({
+      id: String(n),
+      courseId: 7,
+      groupId: first.id,
+      knowledge: '概念',
+      strategy: '方法',
+      answer: '步骤',
+      pitfalls: '条件',
+      scope: practiceInput.scope,
+    })),
+  );
+  finish(result);
+  await idle();
+  expect(jobs.getJobState().jobs[0]?.status).toBe('completed');
+  expect(jobs.getJobState().jobs[0]?.resultRefs?.[0]?.groupId).toBe(first.id);
+  jobs.shutdownJobs();
+  vi.resetModules();
+  jobs = await import('./index');
+  jobs.initializeJobs();
+  expect(jobs.getJobState().jobs[0]?.resultRefs?.[0]?.groupId).toBe(first.id);
+});
+
+it('does not spend model calls on changed source versions and lets other work continue', async () => {
+  mock.validateScope.mockRejectedValueOnce(new Error('章节版本已变化'));
+  const practice = jobs.enqueueJob(practiceInput);
+  jobs.enqueueJob(input);
+  await idle();
+  const saved = jobs.getJobState().jobs.find((job) => job.id === practice.id);
+  expect(saved?.status).toBe('needs_input');
+  expect(saved?.question).toContain('章节版本已变化');
+  expect(mock.ask).toHaveBeenCalledOnce();
+  expect(mock.ask.mock.calls[0]?.[1].text).toContain('检查已有成果');
+});
+
+it('keeps partial practice groups reachable and retries under the same group identity', async () => {
+  let firstId = '';
+  mock.ask.mockImplementationOnce(async () => {
+    firstId = jobs.getJobState().jobs[0]!.id;
+    mock.records.mockReturnValue([{ id: 'one', courseId: 7, groupId: firstId }]);
+    return result;
+  });
+  jobs.enqueueJob(practiceInput);
+  await idle();
+  expect(jobs.getJobState().jobs[0]?.status).toBe('failed');
+  expect(jobs.getJobState().jobs[0]?.resultRefs?.[0]?.groupId).toBe(firstId);
+  mock.records.mockReturnValue(
+    [1, 2].map((n) => ({
+      id: String(n),
+      courseId: 7,
+      groupId: firstId,
+      knowledge: '概念',
+      strategy: '方法',
+      answer: '步骤',
+      pitfalls: '条件',
+      scope: practiceInput.scope,
+    })),
+  );
+  jobs.resumeJob(firstId);
+  await idle();
+  expect(jobs.getJobState().jobs[0]?.status).toBe('completed');
+  expect(mock.ask.mock.calls.at(-1)?.[1].text).toContain(`groupId=${firstId}`);
+});
+
+it('recovers practice results saved before a thrown model error and after restart', async () => {
+  mock.ask.mockImplementationOnce(async () => {
+    const id = jobs.getJobState().jobs[0]!.id;
+    mock.records.mockReturnValue([{ id: 'one', courseId: 7, groupId: id }]);
+    throw new Error('connection interrupted');
+  });
+  const first = jobs.enqueueJob(practiceInput);
+  await idle();
+  expect(jobs.getJobState().jobs[0]?.status).toBe('failed');
+  expect(jobs.getJobState().jobs[0]?.resultRefs?.[0]?.groupId).toBe(first.id);
+  jobs.shutdownJobs();
+  const row = JSON.parse(
+    (db.prepare('SELECT data FROM execution_jobs WHERE id=?').get(first.id) as { data: string })
+      .data,
+  );
+  delete row.resultRefs;
+  row.status = 'running';
+  db.prepare('UPDATE execution_jobs SET data=? WHERE id=?').run(JSON.stringify(row), first.id);
+  vi.resetModules();
+  jobs = await import('./index');
+  jobs.initializeJobs();
+  expect(jobs.getJobState().jobs[0]?.status).toBe('interrupted');
+  expect(jobs.getJobState().jobs[0]?.resultRefs?.[0]?.groupId).toBe(first.id);
+});
+
+it('does not call out-of-scope questions complete just because the count is correct', async () => {
+  mock.ask.mockImplementationOnce(async () => {
+    const id = jobs.getJobState().jobs[0]!.id;
+    mock.records.mockReturnValue(
+      [1, 2].map((n) => ({
+        id: String(n),
+        courseId: 7,
+        groupId: id,
+        knowledge: '概念',
+        strategy: '方法',
+        pitfalls: '条件',
+        scope: { ...practiceInput.scope, courseId: 8 },
+      })),
+    );
+    return result;
+  });
+  jobs.enqueueJob(practiceInput);
+  await idle();
+  expect(jobs.getJobState().jobs[0]?.status).toBe('failed');
+  expect(jobs.getJobState().jobs[0]?.error).toContain('超出所选范围');
+});
+
+it('opens an updated note selected by scope even without a legacy targetId', async () => {
+  const item = practiceInput.scope.items[0]!;
+  mock.notes = [
+    {
+      id: item.id,
+      courseId: 7,
+      title: item.title,
+      path: item.path,
+      coveredSources: [],
+      coveredScopes: [],
+    },
+  ];
+  jobs.enqueueJob({ ...practiceInput, action: 'notes', scope: { courseId: 7, items: [item] } });
+  await idle();
+  expect(jobs.getJobState().jobs[0]?.status).toBe('completed');
+  expect(jobs.getJobState().jobs[0]?.files[0]?.path).toBe(item.path);
 });

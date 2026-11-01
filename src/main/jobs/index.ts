@@ -8,11 +8,15 @@ import { getDatabase } from '../database';
 import { checkWorkspaceSender } from '../ipc';
 import { projectDirectory } from '../workspace/api';
 import { workspacePathAffected } from '../../shared/workspace';
-import { getLearningState, refreshLearningSources } from '../learning';
+import { getLearningState, queryLearningRecords, refreshLearningSources } from '../learning';
+import type { LearningPracticeCard } from '../../shared/learning';
+import { learningScopesCover } from '../../shared/learning-coverage';
 import { refreshTodos } from '../todo';
 import { syncLocalCanvas } from '../canvas/local-sync';
 import { contextFor } from '../context';
 import { learningPrompt, type LearningAction } from '../../shared/learning-prompt';
+import { learningScopeSchema } from '../../shared/learning-scope';
+import { validateLearningScope } from '../learning/scope';
 import type { ExecutionJob, JobInput, JobState } from '../../shared/jobs';
 import {
   askSession,
@@ -37,6 +41,8 @@ const inputSchema = z
     sourceIds: z.array(z.string().max(512)).max(200).optional(),
     paths: z.array(z.string().max(32767)).max(200).optional(),
     assignmentId: z.number().int().positive().optional(),
+    scope: learningScopeSchema.optional(),
+    practiceCount: z.number().int().min(1).max(20).optional(),
   })
   .strict();
 interface StoredJob extends ExecutionJob {
@@ -115,6 +121,24 @@ function notifyTerminal(job: StoredJob) {
     }
   }
 }
+function collectPracticeResults(job: StoredJob): LearningPracticeCard[] {
+  if (job.action !== 'practice' || job.domain !== 'learning') return [];
+  const cards = (queryLearningRecords('practice', job.courseId) as LearningPracticeCard[]).filter(
+    (card) => card.groupId === job.id,
+  );
+  if (cards.length) {
+    const resultRefs: NonNullable<ExecutionJob['resultRefs']> = [
+      {
+        kind: 'practice-group',
+        courseId: job.courseId!,
+        groupId: job.id,
+        title: `打开练习（${cards.length} 题）`,
+      },
+    ];
+    if (JSON.stringify(resultRefs) !== JSON.stringify(job.resultRefs)) save({ ...job, resultRefs });
+  }
+  return cards;
+}
 function finish(id: string, patch: Partial<StoredJob>) {
   const job = update(id, { ...patch, finishedAt: Date.now() });
   notifyTerminal(job);
@@ -128,17 +152,19 @@ export function initializeJobs(hooks: typeof callbacks = {}) {
   stopping = false;
   callbacks = hooks;
   for (const job of all()) {
+    collectPracticeResults(job);
+    const current = read(job.id);
     if (job.status === 'running')
       save({
-        ...job,
+        ...current,
         status: 'interrupted',
         stage: '应用已退出，等待检查进度后继续',
         awaitingResume: true,
         finishedAt: Date.now(),
         updatedAt: Date.now(),
       });
-    else if (job.status === 'queued') save({ ...job, awaitingResume: true });
-    else notifyTerminal(job);
+    else if (job.status === 'queued') save({ ...current, awaitingResume: true });
+    else notifyTerminal(current);
   }
   publish();
 }
@@ -168,9 +194,13 @@ export function enqueueJob(raw: unknown): ExecutionJob {
   if (input.domain === 'project' && !input.prompt?.trim()) throw new Error('项目任务缺少具体要求');
   if (
     input.domain === 'learning' &&
-    (!input.courseId || !['assignment', 'notes', 'review', 'study'].includes(input.action))
+    (!input.courseId ||
+      !['assignment', 'notes', 'review', 'study', 'practice'].includes(input.action))
   )
     throw new Error('学习任务缺少课程或操作');
+  if (input.scope && input.scope.courseId !== input.courseId)
+    throw new Error('所选范围必须属于当前课程');
+  if (input.action === 'practice' && !input.scope) throw new Error('请先选择练习使用的文件及范围');
   const identity = input.assignmentId
     ? `assignment:${input.assignmentId}`
     : input.objectKey ||
@@ -186,6 +216,13 @@ export function enqueueJob(raw: unknown): ExecutionJob {
     input.courseId,
     input.action,
     identity,
+    input.scope?.items.map(({ kind, id, version, selection }) => ({
+      kind,
+      id,
+      version,
+      selection,
+    })),
+    input.action === 'practice' ? (input.practiceCount ?? 5) : undefined,
   ]);
   const previous = all().find(
     (job) =>
@@ -286,6 +323,10 @@ async function drain() {
         error: error instanceof Error ? error.message : String(error),
       });
   } finally {
+    if (!stopping) {
+      collectPracticeResults(read(job.id));
+      publish();
+    }
     activeId = null;
     if (!stopping) void drain();
   }
@@ -295,7 +336,7 @@ async function run(id: string) {
   let prompt = job.input.prompt ?? '';
   if (job.domain === 'learning') {
     await refreshLearningSources(job.courseId);
-    let state = getLearningState();
+    let state = getLearningState({ includePractice: false });
     const initialCourse = state.courses.find(
       (course) => course.id === job.courseId && course.projectId === job.projectId,
     );
@@ -303,7 +344,25 @@ async function run(id: string) {
     let course = initialCourse;
     for (const path of job.input.paths ?? [])
       if (!workspacePathAffected(path, course.directory)) throw new Error('所选文件不属于这门课');
-    const selection: Parameters<typeof learningPrompt>[3] = { paths: job.input.paths };
+    const selection: Parameters<typeof learningPrompt>[3] = {
+      paths: job.input.paths,
+      scope: job.input.scope,
+      practiceCount: job.input.practiceCount,
+      groupId: job.id,
+    };
+    if (job.input.scope) {
+      try {
+        selection.scopeDetails = await validateLearningScope(job.input.scope);
+      } catch (error) {
+        finish(id, {
+          status: 'needs_input',
+          stage: '请重新确认资料范围',
+          requiresScopeConfirmation: true,
+          question: `所选范围暂时无法使用：${error instanceof Error ? error.message : String(error)}。请返回学习中心检查资料并重新选择范围；旧任务和已有成果会保留。`,
+        });
+        return;
+      }
+    }
     if (job.action === 'assignment') {
       if (!job.input.assignmentId) throw new Error('请选择具体的 Canvas 未提交作业');
       const todos = await refreshTodos({ courseId: course.id }),
@@ -341,7 +400,7 @@ async function run(id: string) {
       if (synced.failed.length)
         throw new Error(`本次作业资料未能完整更新：${synced.failed.join('；')}`);
       await refreshLearningSources(course.id);
-      state = getLearningState();
+      state = getLearningState({ includePractice: false });
       const refreshed = state.courses.find(
         (item) => item.id === job.courseId && item.projectId === job.projectId,
       );
@@ -351,6 +410,9 @@ async function run(id: string) {
     const sources = course.sources.filter(
       (source) =>
         job.input.sourceIds?.includes(source.sourceId) ||
+        job.input.scope?.items.some(
+          (item) => item.kind === 'source' && item.id === source.sourceId,
+        ) ||
         source.sourceId === `assignment:${job.input.assignmentId}` ||
         (source.localPath &&
           job.input.paths?.some((path) => workspacePathAffected(source.localPath!, path))),
@@ -362,7 +424,13 @@ async function run(id: string) {
       throw new Error('所选资料已移除或关联发生变化，请在课程页面重新选择，未扩大处理范围');
     selection.sources = sources;
     const target = [...state.tasks, ...state.notes].find(
-      (item) => item.id === job.input.targetId && item.courseId === course.id,
+      (item) =>
+        (item.id === job.input.targetId ||
+          (job.action === 'notes' &&
+            job.input.scope?.items.some(
+              (selected) => selected.kind === 'note' && selected.id === item.id,
+            ))) &&
+        item.courseId === course.id,
     );
     prompt = [
       learningPrompt(course, job.action as LearningAction, target, selection),
@@ -412,6 +480,7 @@ async function run(id: string) {
     if (stopping || ['stopped', 'interrupted'].includes(read(id).status)) return;
     const reply = next.messages.findLast((message) => message.role === 'assistant');
     const patch = { result: reply?.content ?? '', usage: next.contextUsage ?? null };
+    const practiceCards = collectPracticeResults(read(id));
     if (terminal === 'failed') {
       finish(id, {
         ...patch,
@@ -436,9 +505,12 @@ async function run(id: string) {
       return;
     }
     let files = current.files;
+    let resultRefs = current.resultRefs;
     if (job.domain === 'learning') {
-      const state = getLearningState();
+      const state = getLearningState({ includePractice: false });
       const sourceIds = new Set(job.input.sourceIds ?? []);
+      for (const item of job.input.scope?.items ?? [])
+        if (item.kind === 'source') sourceIds.add(item.id);
       for (const source of state.courses.find((course) => course.id === job.courseId)?.sources ??
         [])
         if (
@@ -453,21 +525,90 @@ async function run(id: string) {
                 (note) =>
                   note.courseId === job.courseId &&
                   (note.id === job.input.targetId ||
+                    job.input.scope?.items.some(
+                      (item) => item.kind === 'note' && item.id === note.id,
+                    ) ||
                     note.coveredSources.some((source) => sourceIds.has(source.sourceId))),
               )
               .map((note) => ({ path: note.path, title: basename(note.path) }))
-          : state.tasks
-              .filter(
-                (task) =>
-                  task.courseId === job.courseId &&
-                  (task.id === job.input.targetId ||
-                    task.assignmentSourceId === `assignment:${job.input.assignmentId}` ||
-                    (task.assignmentSourceId && sourceIds.has(task.assignmentSourceId))),
-              )
-              .flatMap((task) =>
-                task.deliverables.map((file) => ({ path: file.path, title: basename(file.path) })),
-              );
+          : job.action === 'practice'
+            ? []
+            : state.tasks
+                .filter(
+                  (task) =>
+                    task.courseId === job.courseId &&
+                    (task.id === job.input.targetId ||
+                      task.assignmentSourceId === `assignment:${job.input.assignmentId}` ||
+                      (task.assignmentSourceId && sourceIds.has(task.assignmentSourceId))),
+                )
+                .flatMap((task) =>
+                  task.deliverables.map((file) => ({
+                    path: file.path,
+                    title: basename(file.path),
+                  })),
+                );
       files = [...new Map([...files, ...found].map((file) => [file.path, file])).values()];
+      if (job.action === 'notes' && job.input.scope) {
+        const sourceSelection = {
+          ...job.input.scope,
+          items: job.input.scope.items.filter((item) => item.kind === 'source'),
+        };
+        const noteSelection = job.input.scope.items.filter((item) => item.kind === 'note');
+        const notes = state.notes.filter(
+          (note) => note.courseId === job.courseId && found.some((file) => file.path === note.path),
+        );
+        const covered = learningScopesCover(
+          notes.flatMap((note) => note.coveredScopes ?? []),
+          sourceSelection,
+        );
+        if (
+          !covered ||
+          !notes.length ||
+          noteSelection.some((item) => !notes.some((note) => note.id === item.id))
+        ) {
+          finish(id, {
+            ...patch,
+            files,
+            status: 'failed',
+            stage: '笔记覆盖范围尚未确认',
+            error: '已有文件已保留，但尚未登记本次全部页段或章节的实际笔记覆盖。可检查进度并继续。',
+          });
+          return;
+        }
+      }
+      if (job.action === 'practice') {
+        const cards = practiceCards;
+        resultRefs = cards.length
+          ? [
+              {
+                kind: 'practice-group',
+                courseId: job.courseId!,
+                groupId: job.id,
+                title: `打开练习（${cards.length} 题）`,
+              },
+            ]
+          : [];
+        const expectedCount = job.input.practiceCount ?? 5;
+        const incomplete = cards.filter(
+          (card) =>
+            !card.knowledge?.trim() ||
+            !card.strategy?.trim() ||
+            !card.pitfalls?.trim() ||
+            !card.scope ||
+            !learningScopesCover([job.input.scope!], card.scope),
+        );
+        if (cards.length !== expectedCount || incomplete.length) {
+          finish(id, {
+            ...patch,
+            files,
+            resultRefs,
+            status: 'failed',
+            stage: '练习尚未完整保存',
+            error: `已保存 ${cards.length} / ${expectedCount} 题${incomplete.length ? `，其中 ${incomplete.length} 题缺少完整解析、范围记录或超出所选范围` : ''}；可检查进度并继续，已保存题目会保留。`,
+          });
+          return;
+        }
+      }
     }
     files = files.flatMap((file) => {
       try {
@@ -479,6 +620,7 @@ async function run(id: string) {
     finish(id, {
       ...patch,
       files,
+      resultRefs,
       status: 'completed',
       stage: '本轮处理结束',
       response: undefined,

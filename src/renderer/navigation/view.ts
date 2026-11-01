@@ -56,6 +56,7 @@ interface NavigationState {
   mailRequest: { messageId: number } | null;
   todoRequest: { id: string } | null;
   jobRequestId: string | null;
+  practiceRequest: { courseId: number; groupId: string; seq: number; tab?: '笔记' | '练习' } | null;
   lifeRequestDate: string | null;
   /** 每次赋新对象，保证已在设置页时也能触发分区切换。 */
   settingsRequest: { section: SettingsSectionId } | null;
@@ -85,6 +86,9 @@ interface NavigationState {
   openMail(messageId: number): boolean;
   openTodo(id: string): boolean;
   openJob(id: string): boolean;
+  openPracticeGroup(courseId: number, groupId: string): boolean;
+  openLearningScope(courseId: number, action: string): boolean;
+  consumePracticeRequest(): void;
   openLife(date?: string): boolean;
   openSettings(section?: SettingsSectionId): boolean;
   openShuiyuanTopic(topicId: number, postNumber?: number): void;
@@ -151,6 +155,7 @@ export const useNavigationStore = create<NavigationState>((set, get) => {
     mailRequest: null,
     todoRequest: null,
     jobRequestId: null,
+    practiceRequest: null,
     lifeRequestDate: null,
     settingsRequest: null,
     createProject: false,
@@ -166,6 +171,24 @@ export const useNavigationStore = create<NavigationState>((set, get) => {
     openJob: (id) => {
       if (!get().navigate('jobs')) return false;
       set({ jobRequestId: id });
+      return true;
+    },
+    openPracticeGroup: (courseId, groupId) => {
+      if (!get().navigate('learning')) return false;
+      set({ practiceRequest: { courseId, groupId, seq: ++pulseSeq } });
+      return true;
+    },
+    consumePracticeRequest: () => set({ practiceRequest: null }),
+    openLearningScope: (courseId, action) => {
+      if (!get().navigate('learning')) return false;
+      set({
+        practiceRequest: {
+          courseId,
+          groupId: '',
+          seq: ++pulseSeq,
+          tab: action === 'notes' ? '笔记' : '练习',
+        },
+      });
       return true;
     },
 

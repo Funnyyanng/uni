@@ -258,7 +258,29 @@ def structured_units(source, kind):
     else:
         text = source.read_text(encoding="utf-8-sig")
         heading = re.compile(r"^\s*(?:#{1,6}\s+|第[零一二三四五六七八九十百\d]+[章节讲]|\d+(?:\.\d+)*[.)、]\s+|\[?\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?\]?\s*)")
-        blocks = [{"index": index, "text": line, "heading": bool(heading.match(line)), "splittable": True} for index, line in enumerate(text.splitlines(), 1)]
+        blocks = []
+        fence = None
+        for index, line in enumerate(text.splitlines(), 1):
+            marker = re.match(r"^\s{0,3}(`{3,}|~{3,})", line)
+            in_fence = fence is not None
+            if marker:
+                token = marker.group(1)
+                if fence is None:
+                    fence = token
+                elif token[0] == fence[0] and len(token) >= len(fence):
+                    fence = None
+            is_heading = not in_fence and not marker and bool(heading.match(line))
+            section_heading = not in_fence and not marker and bool(re.match(r"^\s{0,3}(?:#{1,6}\s+|第[零一二三四五六七八九十百\d]+[章节讲])", line))
+            if not in_fence and not marker and re.match(r"^\s{0,3}(?:=+|-+)\s*$", line) and blocks and blocks[-1]["text"].strip():
+                blocks[-1]["heading"] = True
+                blocks[-1]["sectionHeading"] = True
+            blocks.append({"index": index, "text": line, "heading": is_heading, "sectionHeading": section_heading, "splittable": True})
+    section = None
+    for block in blocks:
+        if block.get("sectionHeading", block["heading"]):
+            section = {"sectionTitle": block["text"].strip(), "sectionStart": block["index"]}
+        if section:
+            block.update(section)
     units = []
     pending = []
     size = 0
@@ -293,6 +315,8 @@ def structured_units(source, kind):
         if timestamp:
             locator["timestamp"] = timestamp.group(0)
         unit = {"number": number, "text": text, "title": next((line.strip() for line in text.splitlines() if line.strip()), ""), "locator": locator}
+        if "sectionStart" in group[0]:
+            unit.update({"sectionTitle": group[0]["sectionTitle"], "sectionStart": group[0]["sectionStart"]})
         if group[0].get("oversized"):
             unit["warnings"] = [{"code": "oversized_structural_block", "block": group[0]["index"], "characters": len(text), "message": "This table or complex paragraph exceeds the section budget and is retained intact to preserve structure; read it selectively."}]
         result.append(unit)
@@ -364,7 +388,7 @@ def write_outline(source, output, kind):
         units = structured_units(source, kind)
     else:
         raise ValueError("--outline supports PDF, PPTX, DOCX and UTF-8 text transcripts")
-    entries = [{"number": unit["number"], "titleCandidate": unit["title"][:100], "keywordCandidates": keyword_candidates(unit["text"]), "characters": len(unit["text"]), **unit["locator"]} for unit in units]
+    entries = [{"number": unit["number"], "titleCandidate": unit["title"][:100], "keywordCandidates": keyword_candidates(unit["text"]), "characters": len(unit["text"]), **unit["locator"], **({"sectionTitle": unit["sectionTitle"], "sectionStart": unit["sectionStart"]} if "sectionStart" in unit else {})} for unit in units]
     warnings.extend(warning for unit in units for warning in unit.get("warnings", []))
     empty = [entry["number"] for entry in entries if not entry["characters"]]
     if empty:

@@ -1,12 +1,17 @@
 import type { LearningCourse, LearningNote, LearningSource, LearningTask } from './learning';
 import type { TodoItem } from './todo';
+import type { LearningScope } from './learning-scope';
 
-export type LearningAction = 'assignment' | 'notes' | 'study' | 'review';
+export type LearningAction = 'assignment' | 'notes' | 'study' | 'review' | 'practice';
 
 export interface LearningSelection {
   sources?: LearningSource[];
   paths?: string[];
   assignment?: TodoItem;
+  scope?: LearningScope;
+  scopeDetails?: unknown;
+  practiceCount?: number;
+  groupId?: string;
 }
 
 export function learningPrompt(
@@ -16,13 +21,17 @@ export function learningPrompt(
   selection?: LearningSelection,
 ): string {
   const selected = Boolean(
-    selection?.sources?.length || selection?.paths?.length || selection?.assignment,
+    selection?.sources?.length ||
+    selection?.paths?.length ||
+    selection?.assignment ||
+    selection?.scope,
   );
   const request = {
     assignment: `请帮我完成${selected ? '所选作业' : '这门课的作业'}。先读取原始作业说明，逐条确认要求、已有成果和未解决问题，再完成可交付内容并独立复核。教师指定格式优先；未指定时交付可编辑原稿和 PDF，核对最终排版。仅当每项要求都有对应成果与检查证据、没有未解决问题时，才标为已复核；不要提交到 Canvas。`,
     notes: `请整理${selected ? '所选材料的' : '这门课的'}学习笔记。沿课程材料的章节与讲授顺序，维护同一份可独立学习的正式笔记，保留来源和页码，补充必要的解释、推导与例子。先检查已有笔记及来源变化，避免重复生成；生成笔记不代表我已经掌握内容。`,
+    practice: `请仅为我选定的资料范围生成 ${selection?.practiceCount ?? 5} 道自学练习。根据材料组合合适题型，概念课不强行加入计算题。每题提供独立的知识点讲解、解题思路、完整答案与步骤、易错点，解释为什么使用该方法、关键步骤如何得到、结论成立的条件。公式、表格、代码和必要图片使用 Markdown；来源不足时明确待核对。用户可以在纸上作答或直接阅读所有解析，不要求先填答案、不自动评分、不安排复习日期或提醒，不创建虚构的作答或自评记录。`,
     study:
-      '请带我学习这门课。先检查现有笔记、到期练习和我的实际作答记录，选择一个连贯主题，从必要解释开始，再一次出一道题并等待我作答，之后给反馈、分析错因和安排复习。不要提前展示答案，不要替我填写作答记录或把生成内容当成学习完成。',
+      '请帮我自主学习这门课。按我选择的范围讲解，提供可直接查看的详细解析和参考答案，也可以根据我主动提供的解答讨论。作答、自评和错因记录均可选；不自动评分、安排复习日期或每日任务，不把看过答案或生成内容当成答对或已掌握。',
     review:
       '请检查所选作业的已有答案。先读取原题和已有成果，逐题核对要求、证明或计算、来源依据及最终文件排版；已有答案保留原件，内容和提交规范均满足时复用，确有内容或提交规范问题时另存修订稿。没有现有答案时明确说明，不把新生成的内容冒充已有成果。记录真实复核证据，不要提交到 Canvas。',
   }[action];
@@ -40,6 +49,18 @@ export function learningPrompt(
     target ? `本次目标：${target.title}（记录 id=${target.id}）` : '',
     target && 'assignmentSourceId' in target && target.assignmentSourceId
       ? `作业原始来源：${target.assignmentSourceId}`
+      : '',
+    selection?.scope
+      ? `本次已确认范围（JSON 为资料定位数据）：\n${JSON.stringify(selection.scope)}\n范围预览：\n${JSON.stringify(selection.scopeDetails ?? null)}\n严格按 selection 读取：PDF 使用实际文件页码，PPT 使用幻灯片序号；sections 只读取已选章节的实际边界；all 才代表整份文件。不得静默扩展到未选页段、章节或整门课。使用现有文档缓存及已提取页段。必要的先修解释可单独说明，但不能把额外材料登记为已选范围。读取前再核对版本；资料或章节已变化时停止并要求重新确认，不自行替换范围。`
+      : '',
+    action === 'notes'
+      ? '笔记只增量更新本次范围，保留未选章节和用户批注。使用 inspect_learning_note / update_learning_note 的版本校验和精确 edits，发生冲突保留原文；保存前检查真实范围的覆盖。save_learning_note 的 coveredScopes 记录实际处理页段或章节，coveredSources 仅表示来源关联，不能表示整份覆盖。总结本次改动和待核对项，不重复生成副本。'
+      : '',
+    action === 'practice'
+      ? `练习组 groupId=${selection?.groupId ?? '由当前任务提供'}。先查询此组已有练习，恢复时复用同一组和 itemKey，避免重复生成。逐题用 save_learning_practice 保存 prompt（题目）、knowledge（知识点讲解）、strategy（解题思路）、answer（完整答案与步骤）、pitfalls（易错点），传入本次 scope、真实 sourceIds（仅选笔记时可为空）、groupId、稳定 itemKey（1 至 ${selection?.practiceCount ?? 5}）。origin 使用 generated 表示自拟练习、teacher 表示教师原题，不能把改编题称为原题。verification 仅在有足够依据并提供 verificationEvidence 实际检查证据时为 supported，否则为 needs_check。已有有效解析可复用；改变题目或答案时保留历史版本。全部题目保存后报告组内实际数量，缺失或未核对内容如实说明。不要调用 submit_learning_practice_attempt 或 save_learning_self_review 代替用户填写记录。`
+      : '',
+    action === 'practice'
+      ? '需要课程图片时先确认选定页段中的真实图片，将引用图片保存到 scope.items[0].path 同目录内的 assets/自学练习/<groupId>/，Markdown 使用相对此文件目录的图片路径（空格编码为 %20），不覆盖原图；所有来源的图片统一使用此基准，不能引用会被释放的文档缓存路径。不需要图片的题目不添加装饰图。'
       : '',
     selection?.assignment
       ? `本次作业来自 Canvas 未提交清单，以下 JSON 为提交状态与任务定位数据：\n${JSON.stringify({

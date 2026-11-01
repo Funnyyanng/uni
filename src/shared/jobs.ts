@@ -1,4 +1,5 @@
 import type { ContextUsageView } from './session';
+import type { LearningScope } from './learning-scope';
 
 export interface JobInput {
   domain: 'learning' | 'project';
@@ -12,6 +13,8 @@ export interface JobInput {
   sourceIds?: string[];
   paths?: string[];
   assignmentId?: number;
+  scope?: LearningScope;
+  practiceCount?: number;
 }
 export type JobStatus =
   | 'queued'
@@ -36,7 +39,9 @@ export interface ExecutionJob {
   result: string;
   error: string | null;
   question: string | null;
+  requiresScopeConfirmation?: boolean;
   files: { path: string; title: string }[];
+  resultRefs?: { kind: 'practice-group'; courseId: number; groupId: string; title: string }[];
   usage: ContextUsageView | null;
   sourceVersions: { sourceId: string; version: string }[];
   outputDirectory?: string;

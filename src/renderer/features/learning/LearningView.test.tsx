@@ -22,7 +22,10 @@ const { openChat, openProject, openDocument, putChat, refresh, toast } = vi.hois
   toast: vi.fn(),
 }));
 vi.mock('../../navigation/view', () => ({
-  useNavigationStore: { getState: () => ({ openChat, openProject, openDocument }) },
+  useNavigationStore: Object.assign(
+    (select: (state: unknown) => unknown) => select({ practiceRequest: null }),
+    { getState: () => ({ openChat, openProject, openDocument, consumePracticeRequest: vi.fn() }) },
+  ),
 }));
 vi.mock('../../sessions/store', () => ({
   useSessions: { getState: () => ({ putChat, refresh }) },
@@ -93,6 +96,10 @@ const enqueue = vi.fn();
 const ask = vi.fn();
 const submit = vi.fn();
 const getState = vi.fn();
+const queryNotes = vi.fn();
+const queryPractice = vi.fn();
+const inspectScopeItem = vi.fn();
+const saveSelfReview = vi.fn();
 
 beforeEach(() => {
   useLearningJobs.setState({ jobs: [] });
@@ -114,8 +121,45 @@ beforeEach(() => {
   });
   getState.mockResolvedValue(state);
   submit.mockResolvedValue({ ...state, practice: [] });
+  queryNotes.mockImplementation(async ({ courseId, offset = 0, limit = 50 }) => {
+    const value = await getState.getMockImplementation()!();
+    const all = value.notes.filter((note: { courseId: number }) => note.courseId === courseId);
+    return { items: all.slice(offset, offset + limit), total: all.length, offset, limit };
+  });
+  queryPractice.mockImplementation(async ({ courseId, offset = 0, limit = 50 }) => {
+    const value = await getState.getMockImplementation()!();
+    const all = value.practice.filter((card: { courseId: number }) => card.courseId === courseId);
+    return { items: all.slice(offset, offset + limit), total: all.length, offset, limit };
+  });
+  inspectScopeItem.mockImplementation(async ({ courseId, kind, id }) => {
+    const value = await getState.getMockImplementation()!();
+    const course = value.courses.find((item: LearningCourse) => item.id === courseId)!;
+    const source = course.sources.find((item: LearningSource) => item.sourceId === id);
+    const note = value.notes.find((item: { id: string }) => item.id === id);
+    return {
+      kind,
+      id,
+      title: source?.title ?? note?.title,
+      path: source?.localPath ?? note?.path,
+      version: source?.revision ?? note?.revision,
+      unitKind: kind === 'note' ? 'sections' : 'pages',
+      unitCount: 12,
+      sections: kind === 'note' ? [{ id: 'section:1', title: '第一章', unitNumbers: [1] }] : [],
+    };
+  });
+  saveSelfReview.mockResolvedValue(state.practice[0]);
   window.dela = {
-    learning: { getState, submitPracticeAttempt: submit },
+    learning: {
+      getState,
+      queryNotes,
+      queryPractice,
+      inspectScopeItem,
+      saveSelfReview,
+      getPractice: async () => state.practice[0],
+      setPracticeFlags: async () => state.practice[0],
+      onUpdate: () => () => {},
+      submitPracticeAttempt: submit,
+    },
     jobs: {
       enqueue,
       getState: async () => ({ jobs: useLearningJobs.getState().jobs }),
@@ -218,64 +262,68 @@ async function write(selector: string, value: string) {
   });
 }
 
-it('keeps answers hidden until the user writes an attempt, then saves the actual response and error cause', async () => {
+it('allows blank-answer reading and self-review without inventing an attempt or changing a schedule', async () => {
   await act(async () => root.render(<LearningView />));
-  expect(ask).not.toHaveBeenCalled();
   await act(async () => button('练习').click());
+  await act(async () => button('查看解析与自查').click());
   expect(host.textContent).not.toContain('交集概率等于');
-  expect(button('查看参考答案').disabled).toBe(true);
-  await write('textarea', '我把独立和互斥混淆了');
-  await act(async () => button('查看参考答案').click());
+  expect(button('完整答案与步骤').disabled).toBe(false);
+  await act(async () => button('完整答案与步骤').click());
   expect(host.textContent).toContain('交集概率等于');
-  expect(host.querySelector('textarea')!.disabled).toBe(true);
-  await act(async () => button('还需再练').click());
-  expect(button('记录作答').disabled).toBe(true);
-  await write('[id="cause-card-one"]', '没有区分交集为零和概率乘积');
-  await act(async () => button('记录作答').click());
-  expect(submit).toHaveBeenCalledWith({
+  expect(saveSelfReview).not.toHaveBeenCalled();
+  await act(async () => button('已理解').click());
+  await act(async () => button('保存自查').click());
+  expect(saveSelfReview).toHaveBeenCalledWith({
     cardId: 'card-one',
-    expectedUpdatedAt: state.practice[0]!.updatedAt,
-    response: '我把独立和互斥混淆了',
-    outcome: 'again',
-    errorCause: '没有区分交集为零和概率乘积',
+    expectedRevision: undefined,
+    rating: 'understood',
   });
-  expect(host.textContent).toContain('还没有练习题');
+  expect(submit).not.toHaveBeenCalled();
+  expect(ask).not.toHaveBeenCalled();
+  expect(host.textContent).toContain('未记录作答');
 });
 
-it('retains the attempted answer and selected result when saving fails', async () => {
+it('retains the written answer and optional self-rating when saving fails', async () => {
   const save = vi.fn().mockRejectedValue(new Error('记录未保存，请重试'));
   await act(async () => root.render(<PracticeReview card={state.practice[0]!} onSubmit={save} />));
   await write('textarea', 'P(A∩B)=P(A)P(B)');
-  await act(async () => button('查看参考答案').click());
-  await act(async () => button('独立完成').click());
-  await act(async () => button('记录作答').click());
+  await act(async () => button('已理解').click());
+  await act(async () => button('保存作答与自查').click());
   expect(host.querySelector('[role="alert"]')?.textContent).toContain('记录未保存');
   expect(host.querySelector('textarea')!.value).toBe('P(A∩B)=P(A)P(B)');
-  expect(button('独立完成').getAttribute('aria-pressed')).toBe('true');
-  expect(button('记录作答').disabled).toBe(false);
+  expect(button('已理解').getAttribute('aria-pressed')).toBe('true');
+  expect(button('保存作答与自查').disabled).toBe(false);
 });
 
-it('resets the attempt and hides the answer when the same card changes', async () => {
-  const save = vi.fn();
-  const card = state.practice[0]!;
+it('preserves drafts through background updates and binds a written response to the version originally read', async () => {
+  const save = vi.fn().mockResolvedValue(undefined);
+  const card = { ...state.practice[0]!, revision: 'version-one' };
   await act(async () => root.render(<PracticeReview card={card} onSubmit={save} />));
   await write('textarea', '对旧题的回答');
-  await act(async () => button('查看参考答案').click());
-  await act(async () => button('独立完成').click());
+  await act(async () => button('完整答案与步骤').click());
   await act(async () =>
     root.render(
       <PracticeReview
-        card={{ ...card, prompt: '互斥事件的定义是什么？', answer: '新答案：交集为空。' }}
+        card={{
+          ...card,
+          revision: 'version-two',
+          prompt: '互斥事件的定义是什么？',
+          answer: '新答案：交集为空。',
+        }}
         onSubmit={save}
       />,
     ),
   );
-  expect(host.textContent).toContain('互斥事件的定义');
-  expect(host.textContent).not.toContain('新答案');
-  expect(host.querySelector('textarea')!.value).toBe('');
-  expect(host.querySelector('textarea')!.disabled).toBe(false);
-  expect(button('查看参考答案').disabled).toBe(true);
-  expect(save).not.toHaveBeenCalled();
+  expect(host.textContent).toContain('独立事件的定义');
+  expect(host.textContent).toContain('交集概率等于');
+  expect(host.querySelector('textarea')!.value).toBe('对旧题的回答');
+  expect(host.textContent).toContain('题目已有新版本');
+  await act(async () => button('保存作答与自查').click());
+  expect(save).toHaveBeenCalledWith({
+    cardId: 'card-one',
+    expectedRevision: 'version-one',
+    response: '对旧题的回答',
+  });
 });
 
 it('keeps past cross-course sync events neutral and collapsed while course actions remain available', async () => {
@@ -302,7 +350,7 @@ it('keeps past cross-course sync events neutral and collapsed while course actio
   expect(details.textContent).toContain('其他失败 · 1 项');
   expect(host.querySelector('[role="status"]')).toBeNull();
   expect(host.textContent).not.toContain('本课程有');
-  for (const label of ['完成作业', '整理笔记', '带我学习']) {
+  for (const label of ['完成作业', '整理笔记', '自学练习']) {
     expect(button(label).disabled).toBe(false);
     expect(button(label).closest('details')).toBeNull();
   }
@@ -409,17 +457,10 @@ it('starts only the selected course workflow after an explicit action', async ()
     picker.dispatchEvent(new Event('change', { bubbles: true }));
   });
   expect(createSession).not.toHaveBeenCalled();
-  await act(async () => button('带我学习').click());
+  await act(async () => button('自学练习').click());
   expect(openChat).not.toHaveBeenCalled();
-  expect(enqueue).toHaveBeenCalledWith(
-    expect.objectContaining({
-      domain: 'learning',
-      projectId: 'project-two',
-      courseId: 2,
-      action: 'study',
-      title: '数理统计',
-    }),
-  );
+  expect(enqueue).not.toHaveBeenCalled();
+  expect(host.querySelector('section[aria-label="课程练习"]')).not.toBeNull();
 });
 
 it('remembers the last course without starting a workflow automatically', async () => {
@@ -430,13 +471,17 @@ it('remembers the last course without starting a workflow automatically', async 
   expect(ask).not.toHaveBeenCalled();
 });
 
-it('shows a readable failure without sending when course chat creation fails', async () => {
+it('shows a readable queue failure and leaves the selected scope available for retry', async () => {
   enqueue.mockRejectedValueOnce(new Error('项目目录不存在'));
   await act(async () => root.render(<LearningView />));
-  await act(async () => button('带我学习').click());
+  await act(async () => button('整理笔记').click());
+  await act(async () =>
+    host.querySelector<HTMLInputElement>('[aria-label="选择资料：第一讲"]')!.click(),
+  );
+  await act(async () => button('整理／更新所选笔记').click());
   expect(ask).not.toHaveBeenCalled();
   expect(host.querySelector('[role="alert"]')?.textContent).toContain('项目目录不存在');
-  expect(button('带我学习').disabled).toBe(false);
+  expect(button('整理／更新所选笔记').disabled).toBe(false);
 });
 
 it('shows stale note warnings and opens the canonical note through the existing file navigation', async () => {
@@ -471,23 +516,9 @@ it('builds an assignment request with original requirements and evidence checks'
   expect(prompt).toContain('不要提交到 Canvas');
 });
 
-it('surfaces newly added lecture material separately from already covered notes', async () => {
+it('does not infer whole-file coverage from legacy source links and presets notes without starting generation', async () => {
   getState.mockResolvedValue({
     ...state,
-    courses: [
-      {
-        ...courses[0]!,
-        sources: [
-          ...courses[0]!.sources,
-          {
-            ...courses[0]!.sources[0]!,
-            sourceId: 'chapter-five',
-            title: '第五章',
-            localPath: '/semester/随机过程/课件/第五章.pdf',
-          },
-        ],
-      },
-    ],
     notes: [
       {
         id: 'note-one',
@@ -496,29 +527,21 @@ it('surfaces newly added lecture material separately from already covered notes'
         path: '/semester/随机过程/学习笔记/笔记.md',
         revision: 'abc',
         coveredSources: [{ sourceId: 'source-one', version: 'v1' }],
-        updatedAt: '2026-10-29T00:00:00.000Z',
+        updatedAt: '2026-10-29T00:00:00Z',
         warnings: [],
       },
     ],
   });
   await act(async () => root.render(<LearningView />));
   await act(async () => button('笔记').click());
-  expect(host.textContent).toContain('尚未纳入笔记的资料 · 1 份');
-  expect(host.textContent).toContain('第五章');
-  expect(host.querySelector('section[aria-label="课程笔记"] details')!.textContent).not.toContain(
-    '第一讲',
+  expect(host.textContent).toContain('未记录具体范围');
+  await act(async () => button('按这份笔记练习').click());
+  expect(host.querySelector('section[aria-label="课程练习"]')).not.toBeNull();
+  expect(host.querySelector<HTMLInputElement>('[aria-label="选择笔记：已有笔记"]')?.checked).toBe(
+    true,
   );
-  expect(host.textContent).not.toContain('来源有变化');
-  const pending = host.querySelector(
-    'section[aria-label="课程笔记"] details',
-  ) as HTMLDetailsElement;
-  expect(pending.open).toBe(false);
-  await act(async () => {
-    pending.open = true;
-    pending.dispatchEvent(new Event('toggle'));
-  });
-  await act(async () => button('第五章').click());
-  expect(openDocument).toHaveBeenCalledWith('/semester/随机过程/课件/第五章.pdf', { keep: true });
+  expect(button('生成所选范围练习').disabled).toBe(false);
+  expect(enqueue).not.toHaveBeenCalled();
 });
 
 const assignment: LearningSource = {
@@ -567,8 +590,8 @@ it('starts notes with exactly the selected materials and their source versions',
   await act(async () => root.render(<LearningView />));
   await act(async () => button('整理笔记').click());
   expect(createSession).not.toHaveBeenCalled();
-  expect(button('整理所选笔记').disabled).toBe(true);
-  const picker = host.querySelector('section[aria-label="选择笔记资料"]')!;
+  expect(button('整理／更新所选笔记').disabled).toBe(true);
+  const picker = host.querySelector('section[aria-label="选择学习范围"]')!;
   expect(picker.textContent).not.toContain(assignment.title);
   expect(picker.textContent).not.toContain('随堂测验');
   await act(async () =>
@@ -578,7 +601,7 @@ it('starts notes with exactly the selected materials and their source versions',
     host.querySelector<HTMLInputElement>('[aria-label="选择资料：第二讲"]')!.click(),
   );
   expect(host.textContent).toContain('已选 2 份资料');
-  await act(async () => button('整理所选笔记').click());
+  await act(async () => button('整理／更新所选笔记').click());
   const input = enqueue.mock.calls[0]![0];
   expect(input).toMatchObject({
     courseId: 1,
@@ -607,15 +630,15 @@ it('clears material selection when changing courses, including when switching ba
   await act(async () =>
     host.querySelector<HTMLInputElement>('[aria-label="选择资料：第一讲"]')!.click(),
   );
-  expect(button('整理所选笔记').disabled).toBe(false);
+  expect(button('整理／更新所选笔记').disabled).toBe(false);
   await act(async () => {
     const picker = host.querySelector('select')!;
     picker.value = '2';
     picker.dispatchEvent(new Event('change', { bubbles: true }));
   });
   expect(host.textContent).toContain('已选 0 份资料');
-  expect(button('整理所选笔记').disabled).toBe(true);
-  expect(host.querySelector('section[aria-label="选择笔记资料"]')!.textContent).not.toContain(
+  expect(button('整理／更新所选笔记').disabled).toBe(true);
+  expect(host.querySelector('section[aria-label="选择学习范围"]')!.textContent).not.toContain(
     '第一讲',
   );
   await act(async () => {
@@ -627,4 +650,25 @@ it('clears material selection when changing courses, including when switching ba
     false,
   );
   expect(ask).not.toHaveBeenCalled();
+});
+
+it('does not enqueue twice while the first scoped task is being accepted', async () => {
+  let accepted!: () => void;
+  enqueue.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        accepted = resolve;
+      }),
+  );
+  await act(async () => root.render(<LearningView />));
+  await act(async () => button('整理笔记').click());
+  await act(async () =>
+    host.querySelector<HTMLInputElement>('[aria-label="选择资料：第一讲"]')!.click(),
+  );
+  await act(async () => {
+    button('整理／更新所选笔记').click();
+    button('整理／更新所选笔记').click();
+  });
+  expect(enqueue).toHaveBeenCalledTimes(1);
+  await act(async () => accepted());
 });

@@ -10,6 +10,16 @@ type MarkdownNode = {
   children?: MarkdownNode[];
 };
 
+function resolveNotePreviewImages({ entryId }: { entryId: string }) {
+  const visit = (node: MarkdownNode) => {
+    const src = node.properties?.src;
+    if (node.tagName === 'img' && typeof src === 'string' && isRelativeAssetPath(src))
+      node.properties!.src = noteAssetUrl(entryId, decodeAssetPath(src));
+    node.children?.forEach(visit);
+  };
+  return visit;
+}
+
 export function MarkdownPreview({
   entryId,
   value,
@@ -26,23 +36,15 @@ export function MarkdownPreview({
   controls?: ComponentProps<typeof ChatMarkdown>['controls'];
 }) {
   const host = useRef<HTMLDivElement>(null);
-  const rehypePlugins = useMemo(() => {
-    const resolveImages = () => {
-      const visit = (node: MarkdownNode) => {
-        const src = node.properties?.src;
-        if (node.tagName === 'img' && typeof src === 'string' && isRelativeAssetPath(src))
-          node.properties!.src = noteAssetUrl(entryId, decodeAssetPath(src));
-        node.children?.forEach(visit);
-      };
-      return visit;
-    };
-    return [
+  const rehypePlugins: ComponentProps<typeof ChatMarkdown>['rehypePlugins'] = useMemo(
+    () => [
       defaultRehypePlugins.raw!,
       defaultRehypePlugins.sanitize!,
-      resolveImages,
+      [resolveNotePreviewImages, { entryId }],
       defaultRehypePlugins.harden!,
-    ];
-  }, [entryId]);
+    ],
+    [entryId],
+  );
   useLayoutEffect(() => {
     if (host.current) host.current.scrollTop = scroll;
   }, []);
@@ -57,6 +59,7 @@ export function MarkdownPreview({
       onScroll={(event) => onScroll(event.currentTarget.scrollTop)}
     >
       <ChatMarkdown
+        key={entryId}
         className="mx-auto max-w-[60rem] break-words text-sm leading-7 text-ink [&_h1]:mt-0 [&_h1]:mb-6 [&_h1]:text-2xl [&_h2]:mt-8 [&_h2]:mb-3 [&_h2]:text-xl [&_h3]:mt-6 [&_h3]:text-lg [&_img]:max-w-full [&_table]:text-sm"
         rehypePlugins={rehypePlugins}
         plugins={plugins}
