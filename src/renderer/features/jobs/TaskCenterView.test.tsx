@@ -4,12 +4,14 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ExecutionJob, JobState } from '../../../shared/jobs';
 import { TaskCenterView } from './TaskCenterView';
+import { JobCard } from './JobCard';
 import { initializeJobsMirror, useJobs } from './store';
 const mocks = vi.hoisted(() => ({
   resume: vi.fn(),
   reorder: vi.fn(),
   openChat: vi.fn(),
   openDocument: vi.fn(),
+  openPracticeGroup: vi.fn(),
 }));
 vi.mock('../../navigation/view', () => ({
   useNavigationStore: {
@@ -17,6 +19,7 @@ vi.mock('../../navigation/view', () => ({
       openProject: () => true,
       openDocument: mocks.openDocument,
       openChat: mocks.openChat,
+      openPracticeGroup: mocks.openPracticeGroup,
     }),
   },
 }));
@@ -139,3 +142,40 @@ it('a delayed initial snapshot cannot hide a newer queue update', async () => {
   await Promise.resolve();
   expect(useJobs.getState().jobs[0]?.status).toBe('running');
 });
+
+it.each([false, true])(
+  'uses the saved practice group instead of process files (compact=%s)',
+  async (compact) => {
+    const practice: ExecutionJob = {
+      ...base,
+      action: 'practice',
+      status: 'completed',
+      awaitingResume: false,
+      files: [
+        { path: '/private/work/practice-group.json', title: '过程记录' },
+        { path: '/semester/密码学/旧版解析.md', title: '旧版解析' },
+      ],
+      resultRefs: [
+        { kind: 'practice-group', courseId: 7, groupId: 'group-one', title: '打开练习（1 题）' },
+      ],
+    };
+    await act(async () => root.render(<JobCard job={practice} compact={compact} />));
+    expect(host.textContent).not.toContain('practice-group.json');
+    expect(host.textContent).not.toContain('旧版解析.md');
+    const groupButton = [...host.querySelectorAll('button')].find(
+      (button) => button.textContent === '打开练习（1 题）',
+    )!;
+    await act(async () => groupButton.click());
+    expect(mocks.openPracticeGroup).toHaveBeenCalledExactlyOnceWith(7, 'group-one');
+    expect(mocks.openDocument).not.toHaveBeenCalled();
+
+    await act(async () =>
+      root.render(<JobCard job={{ ...practice, resultRefs: [] }} compact={compact} />),
+    );
+    expect(host.textContent).toContain('打开：旧版解析.md');
+    await act(async () =>
+      root.render(<JobCard job={{ ...practice, action: 'notes' }} compact={compact} />),
+    );
+    expect(host.textContent).toContain('打开：旧版解析.md');
+  },
+);

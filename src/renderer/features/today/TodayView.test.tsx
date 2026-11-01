@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { DelaApi } from '../../../shared/api';
+import type { ExecutionJob } from '../../../shared/jobs';
 import { TodayView } from './TodayView';
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
@@ -13,12 +14,15 @@ const mocks = vi.hoisted(() => ({
   getSchedule: vi.fn(),
   save: vi.fn(),
   occurrence: vi.fn(),
+  jobs: [] as ExecutionJob[],
 }));
 vi.mock('../../navigation/view', () => ({ useNavigationStore: { getState: () => mocks } }));
 vi.mock('../jobs/store', () => ({
-  useJobs: () => ({ jobs: [], error: null, refresh: mocks.refreshJobs }),
+  useJobs: () => ({ jobs: mocks.jobs, error: null, refresh: mocks.refreshJobs }),
 }));
-vi.mock('../jobs/JobCard', () => ({ JobCard: () => null }));
+vi.mock('../jobs/JobCard', () => ({
+  JobCard: ({ job }: { job: ExecutionJob }) => <article data-job={job.id}>{job.title}</article>,
+}));
 let host: HTMLDivElement, root: Root;
 let todoListener: () => void;
 const todo = {
@@ -34,6 +38,7 @@ const todo = {
 };
 beforeEach(async () => {
   vi.clearAllMocks();
+  mocks.jobs = [];
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   mocks.getTodos.mockResolvedValue({
     items: [
@@ -134,4 +139,38 @@ it("keeps yesterday's incomplete recurring item visible and completes only that 
     completed: true,
   });
   expect(mocks.save).not.toHaveBeenCalled();
+});
+
+it('shows a completed practice group in recent results without requiring an extra exported file', async () => {
+  mocks.jobs = [
+    {
+      id: 'practice',
+      domain: 'learning',
+      action: 'practice',
+      projectId: 'semester',
+      courseId: 7,
+      title: '密码学仿射密码练习',
+      status: 'completed',
+      stage: '已保存',
+      sessionId: null,
+      result: '',
+      error: null,
+      question: null,
+      files: [],
+      resultRefs: [
+        { kind: 'practice-group', courseId: 7, groupId: 'group', title: '打开练习（1 题）' },
+      ],
+      usage: null,
+      sourceVersions: [],
+      createdAt: 1,
+      startedAt: 1,
+      finishedAt: 2,
+      updatedAt: 2,
+      order: 1,
+      awaitingResume: false,
+    },
+  ];
+  await act(async () => root.render(<TodayView />));
+  expect(host.querySelectorAll('[data-job="practice"]')).toHaveLength(1);
+  expect(host.textContent).toContain('密码学仿射密码练习');
 });

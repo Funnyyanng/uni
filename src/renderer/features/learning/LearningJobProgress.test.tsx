@@ -2,129 +2,113 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { ExecutionJob } from '../../../shared/jobs';
 import { LearningJobProgress } from './LearningJobProgress';
-import { useLearningJobs, type LearningJob } from './learning-jobs';
-
-const { openChat, openProject, openDocument } = vi.hoisted(() => ({
-  openChat: vi.fn(),
-  openProject: vi.fn(() => true),
-  openDocument: vi.fn(),
+const { jobs } = vi.hoisted(() => ({ jobs: [] as ExecutionJob[] }));
+vi.mock('../jobs/store', () => ({
+  useInitializeJobs: () => {},
+  useJobs: (select: (state: { jobs: ExecutionJob[] }) => unknown) => select({ jobs }),
 }));
-vi.mock('../../navigation/view', () => ({
-  useNavigationStore: { getState: () => ({ openChat, openProject, openDocument }) },
+vi.mock('../jobs/JobCard', () => ({
+  jobLabels: { needs_input: '需要你补充', completed: '本轮处理结束' },
+  JobCard: ({ job, compact }: { job: ExecutionJob; compact?: boolean }) => (
+    <article data-compact={String(compact)}>
+      <p>{job.question}</p>
+      <textarea aria-label="补充信息" />
+      <p>{job.result}</p>
+    </article>
+  ),
 }));
-vi.mock('../../content/chat/markdown', () => ({
-  ChatMarkdown: ({ children }: { children: string }) => children,
-}));
-
-const job: LearningJob = {
-  id: 'job',
-  domain: 'learning',
-  stage: '等待处理',
-  question: null,
-  usage: null,
-  sourceVersions: [],
-  createdAt: 1,
-  updatedAt: 1,
-  order: 1,
-  awaitingResume: false,
-  projectId: 'semester',
-  courseId: 7,
-  courseName: '密码学',
-  title: 'EX4',
-  action: 'assignment',
-  status: 'queued',
-  sessionId: null,
-  error: null,
-  result: '',
-  files: [],
-  startedAt: null,
-  finishedAt: null,
-};
 let root: Root;
-let container: HTMLDivElement;
+let host: HTMLDivElement;
+function job(
+  id: string,
+  courseId: number,
+  status: ExecutionJob['status'] = 'needs_input',
+): ExecutionJob {
+  return {
+    id,
+    courseId,
+    status,
+    domain: 'learning',
+    action: 'notes',
+    projectId: 'semester',
+    title: `课程${courseId}笔记任务`,
+    courseName: `课程${courseId}`,
+    stage: '待确认',
+    question: '请补充选定范围',
+    result: '较长的处理详情',
+    files: [],
+    resultRefs: [],
+    sourceVersions: [],
+    usage: null,
+    createdAt: 1,
+    updatedAt: 1,
+    order: 1,
+    awaitingResume: false,
+    sessionId: null,
+    error: null,
+    startedAt: 1,
+    finishedAt: status === 'completed' ? 2 : null,
+  };
+}
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.clearAllMocks();
-  useLearningJobs.setState({ jobs: [job] });
-  window.dela = {
-    jobs: {
-      getState: async () => ({ jobs: useLearningJobs.getState().jobs }),
-      onUpdate: () => () => {},
-      cancel: async (id: string) => {
-        useLearningJobs.getState().update(id, { status: 'stopped' });
-        return { jobs: useLearningJobs.getState().jobs };
-      },
-    },
-  } as unknown as typeof window.dela;
-  container = document.createElement('div');
-  document.body.append(container);
-  root = createRoot(container);
+  jobs.splice(0, jobs.length, job('one', 1), job('two', 2), job('ended', 1, 'completed'));
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
 });
-afterEach(async () => {
-  await act(async () => root.unmount());
-  container.remove();
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
   vi.unstubAllGlobals();
 });
-
-it('shows queue, live progress and registered results in place without opening chat', async () => {
-  await act(async () => root.render(<LearningJobProgress projectId="semester" />));
-  expect(container.textContent).toContain('等待处理');
+it('filters compact progress by current course and defers task details until explicitly expanded', async () => {
+  await act(async () => root.render(<LearningJobProgress compact collapseDetails courseId={1} />));
+  expect(host.textContent).toContain('课程1笔记任务');
+  expect(host.textContent).not.toContain('课程2笔记任务');
+  expect(host.textContent).toContain('需要你补充');
+  expect(host.querySelector('textarea')).toBeNull();
+  expect(host.querySelector('article')).toBeNull();
+  const details = host.querySelector('details')!;
+  expect(details.open).toBe(false);
   await act(async () => {
-    useLearningJobs.getState().update('job', { status: 'running', sessionId: 'session' });
-    useLearningJobs
-      .getState()
-      .update('job', { result: '正在核对第四题', stage: '正在读取或核验资料' });
+    details.open = true;
+    details.dispatchEvent(new Event('toggle'));
   });
-  expect(container.textContent).toContain('正在核对第四题');
-  expect(container.textContent).toContain('正在读取或核验资料');
-  await act(async () =>
-    useLearningJobs.getState().update('job', {
-      status: 'completed',
-      result: '已生成答案，仍需提交',
-      files: [{ path: '/courses/密码学/EX4.pdf', title: 'EX4.pdf' }],
-    }),
-  );
-  expect(container.textContent).toContain('本轮处理结束');
-  expect(container.textContent).toContain('已生成答案，仍需提交');
-  expect(openChat).not.toHaveBeenCalled();
-  await act(async () =>
-    [...container.querySelectorAll('button')]
-      .find((button) => button.textContent === '打开：EX4.pdf')!
-      .click(),
-  );
-  expect(openDocument).toHaveBeenCalledWith('/courses/密码学/EX4.pdf', { keep: true });
-  await act(async () =>
-    [...container.querySelectorAll('button')]
-      .find((button) => button.textContent === '查看过程')!
-      .click(),
-  );
-  expect(openChat).toHaveBeenCalledWith('session', 'semester');
+  expect(host.querySelector('textarea')).not.toBeNull();
+  expect(host.querySelector('article')!.getAttribute('data-compact')).toBe('true');
+  await act(async () => {
+    details.open = false;
+    details.dispatchEvent(new Event('toggle'));
+  });
+  expect(host.querySelector('textarea')).not.toBeNull();
+});
+it('keeps assignment progress across courses and preserves the full noncompact presentation', async () => {
+  await act(async () => root.render(<LearningJobProgress />));
+  expect(host.querySelectorAll('article')).toHaveLength(3);
+  expect(host.querySelector('article')!.getAttribute('data-compact')).toBe('false');
+  expect(host.querySelector('details')).toBeNull();
 });
 
-it('preserves job status across view remount and can cancel queued work', async () => {
-  await act(async () => root.render(<LearningJobProgress courseId={9} />));
-  expect(container.textContent).toBe('');
-  await act(async () => root.render(<LearningJobProgress courseId={7} />));
-  expect(container.textContent).toContain('EX4');
-  await act(async () =>
-    [...container.querySelectorAll('button')]
-      .find((button) => button.textContent === '取消排队')!
-      .click(),
-  );
-  expect(useLearningJobs.getState().jobs[0]!.status).toBe('stopped');
-  expect(container.textContent).toContain('已停止');
-});
-
-it('shows project jobs in the project page without mixing course tasks', async () => {
-  useLearningJobs.setState({
-    jobs: [
-      job,
-      { ...job, id: 'project-job', domain: 'project', courseId: undefined, title: '项目验收' },
+it('counts the official practice group without counting redundant exports as additional results', async () => {
+  const practice = {
+    ...job('practice', 1, 'completed'),
+    action: 'practice',
+    files: [
+      { path: '/work/practice.json', title: '过程记录' },
+      { path: '/course/旧版解析.md', title: '旧版解析' },
     ],
-  });
-  await act(async () => root.render(<LearningJobProgress domain="project" projectId="semester" />));
-  expect(container.querySelector('[aria-label="项目任务进度"]')).not.toBeNull();
-  expect(container.textContent).toContain('项目验收');
-  expect(container.textContent).not.toContain('EX4');
+    resultRefs: [
+      { kind: 'practice-group' as const, courseId: 1, groupId: 'group', title: '打开练习（1 题）' },
+    ],
+  };
+  jobs.splice(0, jobs.length, practice);
+  await act(async () => root.render(<LearningJobProgress compact collapseDetails courseId={1} />));
+  expect(host.querySelector('summary')!.textContent).toContain('1 项成果');
+  expect(host.querySelector('summary')!.textContent).not.toContain('3 项成果');
+  practice.action = 'notes';
+  await act(async () => root.render(<LearningJobProgress compact collapseDetails courseId={1} />));
+  expect(host.querySelector('summary')!.textContent).toContain('3 项成果');
 });

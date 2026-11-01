@@ -23,6 +23,8 @@ const fixture = vi.hoisted(() => ({
   outline: {} as object,
   jobs: 0,
   ensured: false,
+  aliasedOutput: false,
+  escapedOutline: false,
 }));
 fixture.root = realpathSync(mkdtempSync(join(tmpdir(), 'dela-learning-scope-')));
 vi.mock('../agent/skills', () => ({
@@ -64,13 +66,26 @@ vi.mock('../resources', () => ({
     mkdirSync(output);
     const input = join(output, 'input');
     copyFileSync(ref.id, input);
-    writeFileSync(join(output, 'outline.json'), JSON.stringify(fixture.outline));
+    const outlinePath = join(output, 'outline.json');
+    if (fixture.escapedOutline) {
+      const unrelated = join(fixture.root, 'unrelated.json');
+      writeFileSync(unrelated, JSON.stringify(fixture.outline));
+      symlinkSync(unrelated, outlinePath);
+    } else writeFileSync(outlinePath, JSON.stringify(fixture.outline));
     const script = join(output, 'reader.cjs');
     writeFileSync(
       script,
       `process.stdout.write(JSON.stringify({outline:${JSON.stringify(join(output, 'outline.json'))}}));`,
     );
-    return { jobId: output, output, input, python: process.execPath, script };
+    const alias = `${output}-alias`;
+    if (fixture.aliasedOutput) symlinkSync(output, alias, 'dir');
+    return {
+      jobId: output,
+      output: fixture.aliasedOutput ? alias : output,
+      input,
+      python: process.execPath,
+      script,
+    };
   },
   releaseDocumentResource: async (path: string) => {
     rmSync(path, { recursive: true });
@@ -80,6 +95,8 @@ import { inspectLearningScopeItem, validateLearningScope } from './scope';
 
 beforeEach(() => {
   fixture.ensured = false;
+  fixture.aliasedOutput = false;
+  fixture.escapedOutline = false;
   rmSync(fixture.root, { force: true, recursive: true });
   mkdirSync(fixture.root);
   fixture.sourcePath = join(fixture.root, '课件.pdf');
@@ -141,6 +158,17 @@ it('validates actual file pages and supplies the exact reader range', async () =
   expect(checked.items[0]!.readerSelection).toEqual({ option: '--text-pages', value: '2-3' });
   scope.items[0]!.selection.ranges[0]!.end = 4;
   await expect(validateLearningScope(scope)).rejects.toThrow('超出文件');
+});
+
+it('accepts the canonical reader path for an aliased task directory without allowing an escaped outline', async () => {
+  fixture.aliasedOutput = true;
+  const outline = await inspectLearningScopeItem({ courseId: 1, kind: 'source', id: 'file:1' });
+  expect(outline.unitKind).toBe('pages');
+  expect(outline.unitCount).toBe(3);
+  fixture.escapedOutline = true;
+  const rejected = await inspectLearningScopeItem({ courseId: 1, kind: 'source', id: 'file:1' });
+  expect(rejected.unitKind).toBe('file');
+  expect(rejected.warning).toContain('无效位置');
 });
 
 it('keeps each of two selected files confined to its own selected pages', async () => {

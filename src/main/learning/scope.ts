@@ -102,8 +102,9 @@ export async function inspectLearningScopeItem(raw: unknown): Promise<LearningSc
       { timeout: 120_000, maxBuffer: 4 * 1024 * 1024 },
     );
     const result = z.object({ outline: z.string() }).parse(JSON.parse(stdout));
-    const outlinePath = resolve(result.outline);
-    if (relative(document.output, outlinePath) !== 'outline.json')
+    const outputRoot = await realpath(document.output);
+    const outlinePath = await realpath(result.outline);
+    if (relative(outputRoot, outlinePath) !== 'outline.json')
       throw toolError('OPERATION_FAILED', '文档目录返回了无效位置');
     const outline = readerOutlineSchema.parse(JSON.parse(await readFile(outlinePath, 'utf8')));
     const after = await stat(path);

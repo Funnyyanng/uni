@@ -148,11 +148,13 @@ function PracticeReviewContent({
       {content.verification !== 'supported' && (
         <p className="text-xs text-orange">解析待核对：尚未记录充分的来源与验证依据。</p>
       )}
-      {(card.warnings ?? []).map((warning) => (
-        <p className="text-xs text-orange" key={warning}>
-          {warning}
-        </p>
-      ))}
+      {(card.warnings ?? [])
+        .filter((warning) => warning !== '解析待核对')
+        .map((warning) => (
+          <p className="text-xs text-orange" key={warning}>
+            {warning}
+          </p>
+        ))}
       <div className="space-y-2">
         {sections.map(([key, label, text]) => (
           <div className="rounded-control border border-line" key={key}>

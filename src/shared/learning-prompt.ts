@@ -54,13 +54,16 @@ export function learningPrompt(
       ? `本次已确认范围（JSON 为资料定位数据）：\n${JSON.stringify(selection.scope)}\n范围预览：\n${JSON.stringify(selection.scopeDetails ?? null)}\n严格按 selection 读取：PDF 使用实际文件页码，PPT 使用幻灯片序号；sections 只读取已选章节的实际边界；all 才代表整份文件。不得静默扩展到未选页段、章节或整门课。使用现有文档缓存及已提取页段。必要的先修解释可单独说明，但不能把额外材料登记为已选范围。读取前再核对版本；资料或章节已变化时停止并要求重新确认，不自行替换范围。`
       : '',
     action === 'notes'
-      ? '笔记只增量更新本次范围，保留未选章节和用户批注。使用 inspect_learning_note / update_learning_note 的版本校验和精确 edits，发生冲突保留原文；保存前检查真实范围的覆盖。save_learning_note 的 coveredScopes 记录实际处理页段或章节，coveredSources 仅表示来源关联，不能表示整份覆盖。总结本次改动和待核对项，不重复生成副本。'
+      ? '笔记只增量更新本次范围，保留未选章节和用户批注。使用 inspect_learning_note / update_learning_note 的版本校验和精确 edits，发生冲突保留原文；保存前检查真实范围的覆盖，并核对公式推导、命题量词、必要与充分条件、有解与唯一解的区别；能用小例子或反例验证的结论应实际验证，未核实处如实标为待核对。save_learning_note 的 coveredScopes 记录实际处理页段或章节，coveredSources 仅表示来源关联，不能表示整份覆盖。总结本次改动和待核对项，不重复生成副本。'
       : '',
     action === 'practice'
       ? `练习组 groupId=${selection?.groupId ?? '由当前任务提供'}。先查询此组已有练习，恢复时复用同一组和 itemKey，避免重复生成。逐题用 save_learning_practice 保存 prompt（题目）、knowledge（知识点讲解）、strategy（解题思路）、answer（完整答案与步骤）、pitfalls（易错点），传入本次 scope、真实 sourceIds（仅选笔记时可为空）、groupId、稳定 itemKey（1 至 ${selection?.practiceCount ?? 5}）。origin 使用 generated 表示自拟练习、teacher 表示教师原题，不能把改编题称为原题。verification 仅在有足够依据并提供 verificationEvidence 实际检查证据时为 supported，否则为 needs_check。已有有效解析可复用；改变题目或答案时保留历史版本。全部题目保存后报告组内实际数量，缺失或未核对内容如实说明。不要调用 submit_learning_practice_attempt 或 save_learning_self_review 代替用户填写记录。`
       : '',
     action === 'practice'
       ? '需要课程图片时先确认选定页段中的真实图片，将引用图片保存到 scope.items[0].path 同目录内的 assets/自学练习/<groupId>/，Markdown 使用相对此文件目录的图片路径（空格编码为 %20），不覆盖原图；所有来源的图片统一使用此基准，不能引用会被释放的文档缓存路径。不需要图片的题目不添加装饰图。'
+      : '',
+    action === 'practice'
+      ? '保存前同时检查四区解析中的计算、适用条件和绝对表述。自拟题为得到唯一结论需要的假设必须写进题面，不能到答案中才补充；题面、讲解和推导的口径必须一致。教材给出一种方法不代表它是唯一方法，单项指标也不能替代其适用边界；区分符号的通常含义与课程约定。不能仅凭最终数值正确就将整题标为有充分依据，未核实的解释保持待核对。'
       : '',
     selection?.assignment
       ? `本次作业来自 Canvas 未提交清单，以下 JSON 为提交状态与任务定位数据：\n${JSON.stringify({

@@ -93,6 +93,19 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual(reused["cache"]["readerVersion"], original["cache"]["readerVersion"])
         self.assertFalse((second.parent / "output/content.md").exists())
 
+    def test_outline_output_alias_returns_the_same_canonical_file_on_cache_hit(self):
+        source = self.cached_job("job-real")
+        alias = self.root / "job-alias"
+        alias.symlink_to(source.parent, target_is_directory=True)
+        self.output = alias / "output"
+        first = self.run_reader(source, "--outline")
+        second = self.run_reader(source, "--outline")
+        expected = str((self.output / "outline.json").resolve())
+        self.assertEqual(first["outline"], expected)
+        self.assertEqual(second["outline"], expected)
+        self.assertTrue(second["cache"]["hit"])
+        self.assertEqual(json.loads(Path(second["outline"]).read_text())["unitCount"], 8)
+
     def test_selected_text_cache_is_isolated_across_concurrent_jobs(self):
         first = self.cached_job("job-first")
         second = self.cached_job("job-second")

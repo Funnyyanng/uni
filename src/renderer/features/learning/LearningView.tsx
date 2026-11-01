@@ -215,6 +215,14 @@ export function LearningView() {
             </Button>
           </div>
         </header>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
+          <SegmentedControl
+            className="min-w-60"
+            onChange={setTab}
+            options={['作业', '笔记', '练习']}
+            value={tab}
+          />
+        </div>
 
         {error && (
           <p className="rounded-control bg-red-tint px-3 py-2 text-13 text-red" role="alert">
@@ -312,15 +320,11 @@ export function LearningView() {
             </div>
           </details>
         )}
-        <LearningJobProgress />
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
-          <SegmentedControl
-            className="min-w-60"
-            onChange={setTab}
-            options={['作业', '笔记', '练习']}
-            value={tab}
-          />
-        </div>
+        <LearningJobProgress
+          compact
+          collapseDetails
+          courseId={tab === '作业' ? undefined : course?.id}
+        />
         {tab === '作业' && <CanvasAssignments state={state} reload={reload} />}
         {!state && loading ? (
           <p className="py-16 text-center text-13 text-ink-3">正在读取课程与学习记录…</p>
@@ -340,60 +344,62 @@ export function LearningView() {
           </div>
         ) : (
           <>
-            <section
-              aria-label="开始学习工作"
-              className="grid grid-cols-3 gap-3 max-lg:grid-cols-1"
-            >
-              {[
-                {
-                  action: 'assignment' as const,
-                  label: '完成作业',
-                  icon: ClipboardCheck,
-                  description: '所有课程的 Canvas 未提交作业',
-                  detail: '勾选作业后直接处理，在当前页面查看进度',
-                },
-                {
-                  action: 'notes' as const,
-                  label: '整理笔记',
-                  icon: BookOpen,
-                  description: '选择一份或多份资料，一键整理笔记',
-                  detail: '选择章节或页码，保留已有笔记与批注',
-                },
-                {
-                  action: 'study' as const,
-                  label: '自学练习',
-                  icon: GraduationCap,
-                  description: '按所选范围练习，可直接查看详细解析',
-                  detail: '可在纸上作答，自主记录理解情况',
-                },
-              ].map(({ action, label, icon: Icon, description, detail }) => (
-                <button
-                  className="group flex items-start gap-3 rounded-card border border-line p-4 text-left transition-colors hover:border-line-strong hover:bg-hover disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-bui-accent"
-                  disabled={starting}
-                  key={action}
-                  onClick={() => {
-                    if (action === 'assignment') setTab('作业');
-                    else if (action === 'notes') setTab('笔记');
-                    else setTab('练习');
-                  }}
-                  type="button"
-                >
-                  <span className="grid size-9 shrink-0 place-items-center rounded-control bg-inset text-ink-2">
-                    <Icon className="size-5" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="flex items-center justify-between text-15 font-medium">
-                      {label}
-                      <ArrowUpRight className="size-4 text-ink-3" />
+            {tab === '作业' && (
+              <section
+                aria-label="开始学习工作"
+                className="grid grid-cols-3 gap-3 max-lg:grid-cols-1"
+              >
+                {[
+                  {
+                    action: 'assignment' as const,
+                    label: '完成作业',
+                    icon: ClipboardCheck,
+                    description: '所有课程的 Canvas 未提交作业',
+                    detail: '勾选作业后直接处理，在当前页面查看进度',
+                  },
+                  {
+                    action: 'notes' as const,
+                    label: '整理笔记',
+                    icon: BookOpen,
+                    description: '选择一份或多份资料，一键整理笔记',
+                    detail: '选择章节或页码，保留已有笔记与批注',
+                  },
+                  {
+                    action: 'study' as const,
+                    label: '自学练习',
+                    icon: GraduationCap,
+                    description: '按所选范围练习，可直接查看详细解析',
+                    detail: '可在纸上作答，自主记录理解情况',
+                  },
+                ].map(({ action, label, icon: Icon, description, detail }) => (
+                  <button
+                    className="group flex items-start gap-3 rounded-card border border-line p-4 text-left transition-colors hover:border-line-strong hover:bg-hover disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-bui-accent"
+                    disabled={starting}
+                    key={action}
+                    onClick={() => {
+                      if (action === 'assignment') setTab('作业');
+                      else if (action === 'notes') setTab('笔记');
+                      else setTab('练习');
+                    }}
+                    type="button"
+                  >
+                    <span className="grid size-9 shrink-0 place-items-center rounded-control bg-inset text-ink-2">
+                      <Icon className="size-5" />
                     </span>
-                    <span className="mt-1 block text-xs leading-relaxed text-ink-3">
-                      {description}
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center justify-between text-15 font-medium">
+                        {label}
+                        <ArrowUpRight className="size-4 text-ink-3" />
+                      </span>
+                      <span className="mt-1 block text-xs leading-relaxed text-ink-3">
+                        {description}
+                      </span>
+                      <span className="mt-3 block text-xs text-ink-2">{detail}</span>
                     </span>
-                    <span className="mt-3 block text-xs text-ink-2">{detail}</span>
-                  </span>
-                </button>
-              ))}
-            </section>
+                  </button>
+                ))}
+              </section>
+            )}
             {tab === '作业' && tasks.length > 0 && (
               <details className="space-y-4 rounded-card border border-line p-4">
                 <summary className="cursor-pointer text-13 text-ink-3">

@@ -121,7 +121,7 @@ export function TodayView() {
     ['running', 'queued', 'needs_input', 'interrupted'].includes(job.status),
   );
   const recent = jobs
-    .filter((job) => job.files.length && !active.includes(job))
+    .filter((job) => (job.files.length || job.resultRefs?.length) && !active.includes(job))
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .slice(0, 4);
   const warnings = [

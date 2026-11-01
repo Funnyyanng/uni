@@ -38,7 +38,15 @@ vi.mock('./CanvasAssignments', () => ({
     </section>
   ),
 }));
-vi.mock('./LearningJobProgress', () => ({ LearningJobProgress: () => null }));
+vi.mock('./LearningJobProgress', () => ({
+  LearningJobProgress: ({ courseId, compact }: { courseId?: number; compact?: boolean }) => (
+    <section
+      aria-label="学习任务进度"
+      data-course={courseId ?? 'all'}
+      data-compact={String(compact)}
+    />
+  ),
+}));
 
 const courses: LearningCourse[] = [
   {
@@ -556,7 +564,7 @@ const assignment: LearningSource = {
 it('opens the global Canvas assignment picker without starting a course-wide task', async () => {
   await act(async () => root.render(<LearningView />));
   await act(async () => button('笔记').click());
-  await act(async () => button('完成作业').click());
+  await act(async () => button('作业').click());
   expect(createSession).not.toHaveBeenCalled();
   expect(host.querySelector('section[aria-label="选择作业"]')!.textContent).toContain(
     '所有课程的 Canvas 未提交作业',
@@ -671,4 +679,26 @@ it('does not enqueue twice while the first scoped task is being accepted', async
   });
   expect(enqueue).toHaveBeenCalledTimes(1);
   await act(async () => accepted());
+});
+
+it('puts course tabs before progress and limits notes and practice progress to the selected course', async () => {
+  await act(async () => root.render(<LearningView />));
+  const progress = () => host.querySelector('section[aria-label="学习任务进度"]')!;
+  expect(progress().getAttribute('data-course')).toBe('all');
+  expect(progress().getAttribute('data-compact')).toBe('true');
+  expect(
+    button('笔记').compareDocumentPosition(progress()) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  await act(async () => button('笔记').click());
+  expect(progress().getAttribute('data-course')).toBe('1');
+  expect(host.querySelector('section[aria-label="开始学习工作"]')).toBeNull();
+  await act(async () => {
+    const select = host.querySelector<HTMLSelectElement>('[aria-label="选择笔记与练习课程"]')!;
+    select.value = '2';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await act(async () => button('练习').click());
+  expect(progress().getAttribute('data-course')).toBe('2');
+  await act(async () => button('作业').click());
+  expect(progress().getAttribute('data-course')).toBe('all');
 });

@@ -31,6 +31,12 @@ export function JobCard({ job, compact = false }: { job: ExecutionJob; compact?:
     }
   };
   const active = ['queued', 'running'].includes(job.status);
+  const fileResults =
+    job.domain === 'learning' &&
+    job.action === 'practice' &&
+    job.resultRefs?.some((result) => result.kind === 'practice-group')
+      ? []
+      : job.files;
   return (
     <article
       id={`job-${job.id}`}
@@ -98,9 +104,9 @@ export function JobCard({ job, compact = false }: { job: ExecutionJob; compact?:
             </div>
           </details>
         ))}
-      {!!job.files.length && (
+      {!!fileResults.length && (
         <div className="mt-3 flex flex-wrap gap-2">
-          {job.files.map((file) => (
+          {fileResults.map((file) => (
             <Button
               key={file.path}
               size="sm"
