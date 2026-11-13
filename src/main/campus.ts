@@ -8,7 +8,7 @@ import {
   type Session,
   type WebContents,
 } from 'electron';
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { attachContextMenu } from './ipc';
 
@@ -36,22 +36,30 @@ export function getCampusSession(): Promise<Session> {
     const cookies = new Map<string, Cookie>();
     for (const cookie of await campus.cookies.get({})) cookies.set(cookieKey(cookie), cookie);
     const path = snapshotPath();
+    let restoreFailed = false;
     if (existsSync(path)) {
-      if (!safeStorage.isEncryptionAvailable()) throw new Error('当前系统不支持校园会话解密');
-      const saved = JSON.parse(safeStorage.decryptString(readFileSync(path))) as Cookie[];
-      for (const cookie of saved) {
-        if (!campusCookie(cookie) || !cookie.session || cookies.has(cookieKey(cookie))) continue;
-        await campus.cookies.set({
-          url: `http${cookie.secure ? 's' : ''}://${cookie.domain!.replace(/^\./, '')}${cookie.path || '/'}`,
-          name: cookie.name,
-          value: cookie.value,
-          domain: cookie.hostOnly ? undefined : cookie.domain,
-          path: cookie.path,
-          secure: cookie.secure,
-          httpOnly: cookie.httpOnly,
-          sameSite: cookie.sameSite,
-        });
-        cookies.set(cookieKey(cookie), cookie);
+      try {
+        if (!safeStorage.isEncryptionAvailable()) throw new Error('当前系统不支持校园会话解密');
+        const saved = JSON.parse(safeStorage.decryptString(readFileSync(path))) as Cookie[];
+        for (const cookie of saved) {
+          if (!campusCookie(cookie) || !cookie.session || cookies.has(cookieKey(cookie))) continue;
+          await campus.cookies.set({
+            url: `http${cookie.secure ? 's' : ''}://${cookie.domain!.replace(/^\./, '')}${cookie.path || '/'}`,
+            name: cookie.name,
+            value: cookie.value,
+            domain: cookie.hostOnly ? undefined : cookie.domain,
+            path: cookie.path,
+            secure: cookie.secure,
+            httpOnly: cookie.httpOnly,
+            sameSite: cookie.sameSite,
+          });
+          cookies.set(cookieKey(cookie), cookie);
+        }
+      } catch {
+        restoreFailed = true;
+        persistenceError = new Error(
+          '保存的校园会话暂时无法解密，可重新登录；原会话文件会保留备份。',
+        );
       }
     }
     campus.cookies.on('changed', (_event, cookie, _cause, removed) => {
@@ -60,11 +68,16 @@ export function getCampusSession(): Promise<Session> {
       else cookies.set(cookieKey(cookie), cookie);
       try {
         const saved = [...cookies.values()].filter((value) => value.session && campusCookie(value));
-        if (saved.length === 0) rmSync(path, { force: true });
-        else {
+        if (saved.length === 0) {
+          if (restoreFailed) return;
+          rmSync(path, { force: true });
+        } else {
           if (!safeStorage.isEncryptionAvailable()) throw new Error('当前系统不支持校园会话加密');
           writeFileSync(`${path}.tmp`, safeStorage.encryptString(JSON.stringify(saved)));
+          if (restoreFailed && existsSync(path))
+            copyFileSync(path, `${path}.unreadable-${Date.now()}.bak`);
           renameSync(`${path}.tmp`, path);
+          restoreFailed = false;
         }
         persistenceError = undefined;
       } catch {
@@ -72,7 +85,10 @@ export function getCampusSession(): Promise<Session> {
       }
     });
     return campus;
-  })();
+  })().catch((error: unknown) => {
+    ready = undefined;
+    throw error;
+  });
   return ready;
 }
 

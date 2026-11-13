@@ -218,6 +218,15 @@ describe('TODO 持久化与同步', () => {
     expect(getTodoState().items).toHaveLength(0);
     expect(todoNotifications()).toHaveLength(0);
   });
+  it('钥匙串不可用时仍能读取本地待办，不泄露其他账号作业', async () => {
+    await refreshTodos();
+    saveTodo({ title: '本地事项' });
+    vi.mocked(loadCanvasToken).mockImplementation(() => {
+      throw new Error('keychain denied');
+    });
+    expect(getTodoState().items.map((item) => item.title)).toEqual(['本地事项']);
+    expect(todoNotifications()).toHaveLength(0);
+  });
   it('重叠刷新共用一次网络请求', async () => {
     await Promise.all([refreshTodos(), refreshTodos()]);
     expect(listTodoCanvasAssignments).toHaveBeenCalledTimes(1);

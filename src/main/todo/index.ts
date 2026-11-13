@@ -72,8 +72,12 @@ let activeRefresh: Promise<TodoState> | null = null;
 let activeCourseId: number | undefined;
 
 function canvasOwner(): string | null {
-  const token = loadCanvasToken();
-  return token ? createHash('sha256').update(token).digest('hex') : null;
+  try {
+    const token = loadCanvasToken();
+    return token ? createHash('sha256').update(token).digest('hex') : null;
+  } catch {
+    return null;
+  }
 }
 
 function syncState(owner: string | null): SyncState {

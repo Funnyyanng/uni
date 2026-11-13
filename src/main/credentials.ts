@@ -55,9 +55,9 @@ function writeSealed(path: string, plaintext: string): void {
 
 function readSealed(path: string): string | null {
   if (!existsSync(path)) return null;
-  if (!safeStorage.isEncryptionAvailable()) throw new Error('当前系统不支持凭据解密');
   const sealed = readFileSync(path);
   try {
+    if (!safeStorage.isEncryptionAvailable()) throw new Error('钥匙串未授权或暂时不可用');
     return safeStorage.decryptString(sealed);
   } catch (cause) {
     throw new CredentialDecryptionError(path, cause);

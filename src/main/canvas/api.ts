@@ -75,6 +75,12 @@ async function list(path: string): Promise<Row[]> {
 }
 
 export function getCanvasState(): CanvasState {
+  let connected = false;
+  try {
+    connected = Boolean(loadCanvasToken());
+  } catch {
+    // Authentication failure must not prevent reading cached courses.
+  }
   const rows = getDatabase().prepare('SELECT data, items FROM canvas_courses').all() as {
     data: string;
     items: string;
@@ -83,7 +89,7 @@ export function getCanvasState(): CanvasState {
     .prepare("SELECT value FROM workspace_settings WHERE key = 'canvas-sync'")
     .get() as { value: string } | undefined;
   return {
-    connected: Boolean(loadCanvasToken()),
+    connected,
     syncedAt: synced?.value ?? null,
     courses: rows.map((r) => JSON.parse(r.data)),
     items: rows.flatMap((r) => JSON.parse(r.items)),

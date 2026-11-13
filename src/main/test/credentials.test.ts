@@ -36,6 +36,12 @@ afterEach(() => {
 });
 
 describe('sealed credential recovery', () => {
+  it('reports unavailable keychain access as a recoverable credential error', () => {
+    saveCanvasToken('fixture');
+    storage.available = false;
+    expect(() => loadCanvasToken()).toThrow(CredentialDecryptionError);
+    expect(readdirSync(storage.directory)).toEqual(['canvas-token.bin']);
+  });
   it('retains readable credentials across saves', () => {
     saveCanvasToken('first-test-token');
     expect(loadCanvasToken()).toBe('first-test-token');
