@@ -19,6 +19,7 @@ export type NoteMode = 'live' | 'source' | 'preview';
 export function DocumentToolbar({
   path,
   markdown,
+  readOnly,
   mode,
   onModeChange,
   saving,
@@ -32,8 +33,8 @@ export function DocumentToolbar({
   exportDisabled,
 }: {
   path: string[];
-  /** Markdown 才有阅读/编辑/源码切换；其他文本始终是代码编辑器。 */
   markdown: boolean;
+  readOnly: boolean;
   mode: NoteMode;
   onModeChange: (mode: NoteMode) => void;
   saving: boolean;
@@ -128,6 +129,16 @@ export function DocumentToolbar({
           onClick={() => onModeChange(mode === 'source' ? 'live' : 'source')}
         >
           <Code />
+        </Button>
+      )}
+      {!markdown && !readOnly && (
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() => onModeChange(mode === 'preview' ? 'source' : 'preview')}
+        >
+          {mode === 'preview' ? <Pencil /> : <Eye />}
+          {mode === 'preview' ? '编辑源码' : '只读查看'}
         </Button>
       )}
       <div className="flex shrink-0 items-center gap-0.5">

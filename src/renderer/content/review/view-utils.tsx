@@ -2,6 +2,7 @@
 // 路径切片只用于界面呈现，不保证与宿主 path 规则一致。
 import { memo, type ReactNode } from 'react';
 import { FileCode2, FileImage, FileText } from 'lucide-react';
+import { extensionOf } from '../../../shared/files';
 
 const imageExtensions = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg']);
 const codeExtensions = new Set([
@@ -41,14 +42,15 @@ const codeExtensions = new Set([
   'xml',
 ]);
 
+export function isCodeFile(path: string): boolean {
+  return codeExtensions.has(extensionOf(path).slice(1));
+}
+
 /** 文件类型图标：按扩展名分三档，颜色保持中性，形状足够区分。 */
 export const FileIcon = memo(function FileIcon({ path }: { path: string }) {
-  const base = path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1);
-  const dot = base.lastIndexOf('.');
-  const extension = dot > 0 ? base.slice(dot + 1).toLowerCase() : '';
-  const Icon = imageExtensions.has(extension)
+  const Icon = imageExtensions.has(extensionOf(path).slice(1))
     ? FileImage
-    : codeExtensions.has(extension)
+    : isCodeFile(path)
       ? FileCode2
       : FileText;
   return <Icon aria-hidden className="size-3.5 shrink-0 text-ink-3" />;

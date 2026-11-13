@@ -289,7 +289,10 @@ export function WorkbenchShell({ home = false }: { home?: boolean }) {
               ? { type: 'workspace', id: entry.id }
               : undefined
           : undefined;
-      const local = entry?.kind === 'file';
+      // 聊天成果可以直接用绝对路径打开，文件不一定已经在左侧目录展开。
+      const local =
+        entry?.kind === 'file' ||
+        (!entry && entryId !== null && /^(?:[a-z]:[\\/]|[\\/])/i.test(entryId));
       return {
         content,
         shuiyuanTopicId: sourceId?.startsWith('shuiyuan-topic:')
@@ -298,8 +301,8 @@ export function WorkbenchShell({ home = false }: { home?: boolean }) {
         officeRef,
         watchesDisk: local,
         resolveImage:
-          entry && local
-            ? (src) => (isRelativeAssetPath(src) ? noteAssetUrl(entry.id, src) : src)
+          local && entryId
+            ? (src) => (isRelativeAssetPath(src) ? noteAssetUrl(entryId, src) : src)
             : undefined,
       };
     };

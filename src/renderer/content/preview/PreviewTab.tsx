@@ -10,7 +10,7 @@ import { sanitizeHtml } from '../../lib/sanitize-html';
 import { showToast } from '../../app/toasts';
 import { errorText } from '../../workspace/store';
 import type { TabId } from '../../../shared/layout';
-import { CodeViewer } from './CodeViewer';
+import { SourceFileViewer } from './SourceFileViewer';
 import { useContentLoader, type LoadedDocument } from './loader';
 import { OfficeExportBanner, OfficePromptCard } from './OfficePrompt';
 import { parsePreviewTabId } from './tab-id';
@@ -279,9 +279,11 @@ export function PreviewTab({ tabId, groupId }: { tabId: TabId; groupId: string }
         </p>
       )}
       {branch === 'text' && (
-        <CodeViewer
+        <SourceFileViewer
           value={content.text ?? ''}
           filename={content.title}
+          resolveImage={doc.resolveImage}
+          truncated={content.truncated}
           scroll={scroll}
           onScroll={onScroll}
         />

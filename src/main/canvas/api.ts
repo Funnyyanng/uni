@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { getDatabase } from '../database';
 import { availablePath, diskName, storageDirectory } from '../storage';
 import { latestTermOf } from '../../shared/canvas';
+import { formatByName } from '../../shared/files';
 import { canvasAssignmentRequirements, type CanvasAssignmentRequirements } from '../../shared/todo';
 import type { CachedCourseFile, CanvasExportResult } from '../../shared/canvas';
 import { pickCourseFiles, collectCourseFileEntries } from './course-files';
@@ -15,6 +16,7 @@ import { boundCanvasFile } from './local-bindings';
 import type { CanvasQuizSummary } from '../../shared/canvas-local';
 import { officeExportPreviewInfo, readOfficeExportLink } from '../documents/links';
 import { classifyOfficeFile, officeZipMime } from '../documents/parse';
+import { localFileFormat, readLocalText } from '../workspace/files';
 import { loadCanvasToken, saveCanvasToken } from '../credentials';
 import type { CanvasCourse, CanvasState, DocumentContent, SourceItem } from '../../shared/api';
 
@@ -713,6 +715,22 @@ export async function readCanvasSource(id: string): Promise<DocumentContent> {
     const pdf = await isPdf(cached.path);
     const image = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(cached.mime);
     const office = pdf || image ? null : await classifyOfficeFile(cached.path);
+    if (!pdf && !image && !office) {
+      const format = formatByName(source.title) ?? localFileFormat(cached.path);
+      if (format === 'text' || format === 'markdown') {
+        const read = readLocalText(cached.path, format);
+        if (read.kind === 'text')
+          return {
+            title: source.title,
+            format,
+            text: read.text,
+            readOnly: true,
+            truncated: read.truncated || undefined,
+            mime: cached.mime,
+            updatedAt: source.updatedAt,
+          };
+      }
+    }
     const link = office === 'pptx' ? readOfficeExportLink('canvas', id) : null;
     const exported = link ? officeExportPreviewInfo(link, source.updatedAt ?? '') : null;
     const bytes = image ? new Uint8Array(await readFile(cached.path)) : undefined;

@@ -10,6 +10,9 @@ import type { DelaApi, DocumentContent } from '../../../shared/api';
 vi.mock('./MarkdownEditor', () => ({
   MarkdownEditor: ({ value }: { value: string }) => <pre>{value}</pre>,
 }));
+vi.mock('../preview/CodeViewer', () => ({
+  CodeViewer: ({ value }: { value: string }) => <pre aria-label="只读源码">{value}</pre>,
+}));
 
 let root: Root;
 let container: HTMLDivElement;
@@ -56,15 +59,53 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function open() {
+async function open(entryId = key) {
   await act(async () =>
     root.render(
       <NoteDraftSourceProvider source={source}>
-        <NoteTab tabId={`note:${key}`} groupId="test" />
+        <NoteTab tabId={`note:${entryId}`} groupId="test" />
       </NoteDraftSourceProvider>,
     ),
   );
 }
+
+it('代码默认只读；切换到源码编辑再返回时展示当前草稿', async () => {
+  const path = '/courses/example.py';
+  disk = { title: 'example.py', format: 'text', text: 'print(1)', revision: 'r1' };
+  const save = vi.spyOn(source, 'save');
+  await open(path);
+  expect(container.querySelector('[aria-label="只读源码"]')?.textContent).toBe('print(1)');
+  const modeButton = (label: string) =>
+    Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === label,
+    )!;
+  await act(async () => modeButton('编辑源码').click());
+  expect(container.querySelector('[aria-label="只读源码"]')).toBeNull();
+  await act(async () => source.edit(path, 'print(2)'));
+  await act(async () => modeButton('只读查看').click());
+  expect(container.querySelector('[aria-label="只读源码"]')?.textContent).toBe('print(2)');
+  expect(save).not.toHaveBeenCalled();
+});
+
+it('完整本地 Notebook 按单元打开，截断后只显示已读取的源码', async () => {
+  disk = {
+    title: 'homework.ipynb',
+    format: 'text',
+    text: JSON.stringify({
+      cells: [{ cell_type: 'code', source: ['print(5)'] }],
+    }),
+    revision: 'r1',
+  };
+  await open('/courses/homework.ipynb');
+  expect(container.querySelector('[aria-label="Notebook 单元格"]')?.textContent).toContain(
+    'print(5)',
+  );
+  disk = { ...disk, text: '{"cells":[', revision: 'r2', readOnly: true, truncated: true };
+  await act(async () => changed!());
+  expect(container.querySelector('[aria-label="只读源码"]')?.textContent).toBe('{"cells":[');
+  expect(container.textContent).toContain('只读显示开头');
+  expect(container.textContent).not.toContain('编辑源码');
+});
 
 it('已开干净文本收到内容通知即刷新，卸载会取消订阅', async () => {
   await open();

@@ -10,6 +10,8 @@ import { DocumentToolbar, type NoteMode } from './document-toolbar';
 import { useNoteDraftSource } from './draft-source';
 import { MarkdownEditor } from './MarkdownEditor';
 import { MarkdownPreview } from './MarkdownPreview';
+import { SourceFileViewer } from '../preview/SourceFileViewer';
+import { codeLanguageFor } from '../../lib/code-language';
 import { markdownImageInsert } from './live-preview';
 import { dialogOverlay, dialogPanel } from '../../components/ui/motion';
 import { cn } from '../../lib/utils';
@@ -53,8 +55,8 @@ export function NoteTab({ tabId, groupId }: { tabId: TabId; groupId: string }) {
   const [error, setError] = useState<string | null>(null);
   const [confirmReload, setConfirmReload] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const [mode, setMode] = useState<NoteMode>(() =>
-    entryId !== null ? (noteModes.get(entryId) ?? 'live') : 'live',
+  const [chosenMode, setMode] = useState<NoteMode | undefined>(() =>
+    entryId !== null ? noteModes.get(entryId) : undefined,
   );
   const draftRef = useRef(draft);
   draftRef.current = draft;
@@ -147,6 +149,10 @@ export function NoteTab({ tabId, groupId }: { tabId: TabId; groupId: string }) {
     );
   const markdown = draft.content.format === 'markdown';
   const readOnly = draft.content.readOnly === true;
+  const mode =
+    !markdown && readOnly
+      ? 'preview'
+      : (chosenMode ?? (!markdown && codeLanguageFor(draft.content.title) ? 'preview' : 'live'));
   const changeMode = (next: NoteMode) => {
     noteModes.set(entryId, next);
     setMode(next);
@@ -188,6 +194,7 @@ export function NoteTab({ tabId, groupId }: { tabId: TabId; groupId: string }) {
       <DocumentToolbar
         path={path?.length ? path : [draft.content.title]}
         markdown={markdown}
+        readOnly={readOnly}
         mode={mode}
         onModeChange={changeMode}
         saving={draft.saving}
@@ -234,7 +241,17 @@ export function NoteTab({ tabId, groupId }: { tabId: TabId; groupId: string }) {
           文件超过 1 MB，这里只读显示开头部分。要编辑完整内容请用外部编辑器打开。
         </p>
       )}
-      {markdown && mode === 'preview' ? (
+      {mode === 'preview' && !markdown ? (
+        <SourceFileViewer
+          key={entryId}
+          filename={draft.content.title}
+          value={draft.text}
+          truncated={draft.content.truncated}
+          resolveImage={(path) => noteAssetUrl(entryId, path)}
+          scroll={scrollMemory.get(`${scrollKey}:preview`) ?? 0}
+          onScroll={(top) => scrollMemory.set(`${scrollKey}:preview`, top)}
+        />
+      ) : markdown && mode === 'preview' ? (
         <MarkdownPreview
           key={`${entryId}:${groupId}`}
           entryId={entryId}
@@ -247,6 +264,7 @@ export function NoteTab({ tabId, groupId }: { tabId: TabId; groupId: string }) {
           key={markdown ? mode : 'code'}
           value={draft.text}
           filename={draft.content.title}
+          ariaLabel={markdown ? '笔记编辑器' : '源码编辑器'}
           editorStateKey={`document:${entryId}:${groupId}:${markdown ? mode : 'code'}`}
           scroll={scrollMemory.get(scrollKey) ?? 0}
           readOnly={readOnly}

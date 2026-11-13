@@ -1,11 +1,14 @@
 import { useEffect, useRef } from 'react';
 import { defaultKeymap } from '@codemirror/commands';
-import { LanguageDescription, syntaxHighlighting } from '@codemirror/language';
-import { languages } from '@codemirror/language-data';
+import { syntaxHighlighting } from '@codemirror/language';
 import { Compartment, EditorState } from '@codemirror/state';
 import { EditorView, keymap, lineNumbers } from '@codemirror/view';
-import { search, searchKeymap } from '@codemirror/search';
+import { openSearchPanel, search, searchKeymap } from '@codemirror/search';
+import { Copy, Search } from 'lucide-react';
 import { useEditorSettings } from '../editor-settings';
+import { showToast } from '../../app/toasts';
+import { Button } from '../../components/ui/button';
+import { codeLanguageFor } from '../../lib/code-language';
 import { codeHighlightStyle } from '../../lib/syntax-highlight';
 
 const viewerTheme = EditorView.theme({
@@ -36,11 +39,6 @@ const viewerTheme = EditorView.theme({
   '.cm-lineNumbers .cm-gutterElement': { minWidth: '3ch', padding: '0 0.5rem 0 0.25rem' },
 });
 
-/** 按文件名匹配语言：Dockerfile、Makefile 这类无后缀名也能命中。 */
-function languageForFilename(filename: string): LanguageDescription | null {
-  return LanguageDescription.matchFilename(languages, filename);
-}
-
 /**
  * 只读代码/文本文件查看器：CodeMirror 只读装配，滚动位置由上层按标签记忆。
  */
@@ -59,6 +57,7 @@ export function CodeViewer({
   const viewRef = useRef<EditorView | null>(null);
   const wrappingConf = useRef(new Compartment()).current;
   const wordWrap = useEditorSettings((state) => state.wordWrap);
+  const language = codeLanguageFor(filename);
 
   useEffect(() => {
     const element = host.current!;
@@ -70,6 +69,17 @@ export function CodeViewer({
         extensions: [
           // 只读仅锁事务不改 editable：保持可聚焦，搜索面板与键盘选择/复制可用。
           EditorState.readOnly.of(true),
+          EditorView.contentAttributes.of({ 'aria-label': filename, 'aria-readonly': 'true' }),
+          EditorState.phrases.of({
+            Find: '查找',
+            next: '下一处',
+            previous: '上一处',
+            all: '全选匹配项',
+            'match case': '区分大小写',
+            regexp: '正则表达式',
+            'by word': '全词匹配',
+            close: '关闭',
+          }),
           languageConf.of([]),
           lineNumbers(),
           wrappingConf.of(wordWrap ? EditorView.lineWrapping : []),
@@ -84,7 +94,6 @@ export function CodeViewer({
     const handleScroll = () => onScroll(view.scrollDOM.scrollTop);
     view.scrollDOM.addEventListener('scroll', handleScroll);
     viewRef.current = view;
-    const language = languageForFilename(filename);
     if (language) {
       void language.load().then((support) => {
         if (viewRef.current === view) view.dispatch({ effects: languageConf.reconfigure(support) });
@@ -115,5 +124,37 @@ export function CodeViewer({
     view.scrollDOM.scrollTop = scrollTop;
   }, [value]);
 
-  return <div ref={host} className="min-h-0 w-full flex-1 overflow-hidden" />;
+  return (
+    <>
+      <div
+        role="toolbar"
+        aria-label="代码查看工具"
+        className="flex shrink-0 items-center gap-1 border-b border-line px-3 py-1"
+      >
+        <span className="mr-auto truncate text-xs text-ink-3">{language?.name ?? '纯文本'}</span>
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() => viewRef.current && openSearchPanel(viewRef.current)}
+        >
+          <Search /> 查找
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={async () => {
+            try {
+              await navigator.clipboard.writeText(value);
+              showToast({ variant: 'success', title: '已复制当前显示的内容' });
+            } catch {
+              showToast({ variant: 'error', title: '复制失败，请选中文字后复制' });
+            }
+          }}
+        >
+          <Copy /> 复制内容
+        </Button>
+      </div>
+      <div ref={host} className="min-h-0 w-full flex-1 overflow-hidden" />
+    </>
+  );
 }

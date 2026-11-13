@@ -13,7 +13,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { openTarget } from '../../workbench/open-target';
 import { reviewTabId } from '../review/tab-id';
-import { FileIcon, basenameOf, dirnameOf } from '../review/view-utils';
+import { FileIcon, basenameOf, dirnameOf, isCodeFile } from '../review/view-utils';
 import { fileManagerName } from '../../lib/platform';
 import { showToast } from '../../app/toasts';
 import { errorText } from '../../workspace/store';
@@ -94,7 +94,7 @@ const TurnFileRow = memo(function TurnFileRow({
           title={deleted ? '文件已删除' : '在 Dela 中打开'}
           type="button"
         >
-          打开
+          {isCodeFile(file.path) ? '查看代码' : '打开'}
         </button>
         <DropdownMenu modal={false}>
           <DropdownMenuTrigger asChild>

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { markdown, markdownKeymap, markdownLanguage } from '@codemirror/lang-markdown';
-import { LanguageDescription, syntaxHighlighting } from '@codemirror/language';
+import { type LanguageDescription, syntaxHighlighting } from '@codemirror/language';
 import { languages } from '@codemirror/language-data';
 import { Annotation, Compartment, EditorState, Transaction } from '@codemirror/state';
 import type { Extension } from '@codemirror/state';
@@ -11,6 +11,7 @@ import { useEditorSettings } from '../editor-settings';
 import { codeHighlightStyle, markdownHighlightStyle } from '../../lib/syntax-highlight';
 import { markdownLivePreview } from './live-preview';
 import { formatByName } from '../../../shared/files';
+import { codeLanguageFor } from '../../lib/code-language';
 
 const editorTheme = EditorView.theme({
   '&': {
@@ -99,7 +100,7 @@ export function lineSeparatorOf(text: string): '\r\n' | '\n' {
 function languageForFilename(filename: string | undefined): ResolvedLanguage {
   if (!filename) return { kind: 'markdown' };
   if (formatByName(filename) === 'markdown') return { kind: 'markdown' };
-  const language = LanguageDescription.matchFilename(languages, filename);
+  const language = codeLanguageFor(filename);
   return language ? { kind: 'code', language } : { kind: 'text' };
 }
 
