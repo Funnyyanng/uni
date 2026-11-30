@@ -2,6 +2,7 @@
 // 功能开启 > 入口显示：隐藏只影响导航，能力仍在；功能关闭（目前只有水源）时入口消失。首页固定显示，不在此列表。
 import {
   CalendarDays,
+  Cloud,
   FolderOpen,
   GraduationCap,
   Mail,
@@ -26,6 +27,7 @@ export type NavEntryId =
   | 'mail'
   | 'timetable'
   | 'classroom'
+  | 'cloud-drive'
   | 'shuiyuan';
 
 export const navEntries: Array<{
@@ -42,6 +44,7 @@ export const navEntries: Array<{
   { id: 'sources', label: '资料', icon: FolderOpen },
   { id: 'timetable', label: '日历与课表', icon: CalendarDays },
   { id: 'mail', label: '邮箱', icon: Mail, campus: true },
+  { id: 'cloud-drive', label: '交大云盘', icon: Cloud, campus: true },
   { id: 'classroom', label: '课堂视频', icon: MonitorPlay, campus: true },
   { id: 'shuiyuan', label: '水源(beta)', icon: ShuiyuanIcon, campus: true },
 ];

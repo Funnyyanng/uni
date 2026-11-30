@@ -24,6 +24,7 @@ export type AppView =
   | 'shuiyuan'
   | 'todo'
   | 'learning'
+  | 'cloud-drive'
   | 'notifications'
   | 'settings';
 
@@ -64,6 +65,7 @@ interface NavigationState {
   createProject: boolean;
   /** 工作台标签定位脉冲（chat/note/preview 深链）。 */
   reveal: RevealPulse | null;
+  documentPage: { tabId: TabId; page: number; seq: number } | null;
   generalChat: GeneralChatPulse | null;
   /** 首页上次停留的会话：切走再回首页接着上次，只活在本次运行内（重启后首页回到新对话）。 */
   lastHomeSessionId: string | null;
@@ -81,7 +83,7 @@ interface NavigationState {
   /** 打开笔记标签，自动归属其所在项目。 */
   openNote(entryId: string): boolean;
   /** 打开文档（entryId 或 source: 资料键）为工作台标签，留在当前工作台；keep 时不作预览。 */
-  openDocument(key: string, options?: { keep?: boolean }): boolean;
+  openDocument(key: string, options?: { keep?: boolean; page?: number }): boolean;
   openTerminal(projectId: string): boolean;
   openMail(messageId: number): boolean;
   openTodo(id: string): boolean;
@@ -160,6 +162,7 @@ export const useNavigationStore = create<NavigationState>((set, get) => {
     settingsRequest: null,
     createProject: false,
     reveal: null,
+    documentPage: null,
     generalChat: null,
     lastHomeSessionId: null,
 
@@ -319,8 +322,12 @@ export const useNavigationStore = create<NavigationState>((set, get) => {
       return revealInProject(`note:${entryId}`, project ?? null);
     },
 
-    openDocument: (key, options) =>
-      revealInProject(documentTabId(key), get().projectId, options?.keep),
+    openDocument: (key, options) => {
+      const tabId = documentTabId(key);
+      if (!revealInProject(tabId, get().projectId, options?.keep)) return false;
+      if (options?.page) set({ documentPage: { tabId, page: options.page, seq: ++pulseSeq } });
+      return true;
+    },
     openTerminal: (projectId) => revealInProject(`terminal:${projectId}`, projectId),
 
     openMail: (messageId) => {

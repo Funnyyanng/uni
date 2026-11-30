@@ -1,0 +1,32 @@
+export interface CourseCitation {
+  id: number;
+  sourceId: string;
+  revision: string;
+  title: string;
+  excerpt: string;
+  unit: number;
+  kind: 'page' | 'slide' | 'text';
+}
+
+export interface CourseAnswer {
+  answer: string;
+  citations: CourseCitation[];
+  indexed: number;
+  unavailable: number;
+  warning?: string;
+}
+
+export interface CourseConcept {
+  title: string;
+  explanation: string;
+  keyPoints: string[];
+  citations: CourseCitation[];
+}
+
+export function citationLabel(citation: CourseCitation) {
+  return citation.kind === 'page'
+    ? `第 ${citation.unit} 页`
+    : citation.kind === 'slide'
+      ? `第 ${citation.unit} 张幻灯片`
+      : `正文第 ${citation.unit} 段`;
+}

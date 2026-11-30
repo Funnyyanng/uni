@@ -10,6 +10,7 @@ import { sanitizeHtml } from '../../lib/sanitize-html';
 import { showToast } from '../../app/toasts';
 import { errorText } from '../../workspace/store';
 import type { TabId } from '../../../shared/layout';
+import { useNavigationStore } from '../../navigation/view';
 import { SourceFileViewer } from './SourceFileViewer';
 import { useContentLoader, type LoadedDocument } from './loader';
 import { OfficeExportBanner, OfficePromptCard } from './OfficePrompt';
@@ -62,6 +63,18 @@ export function PreviewTab({ tabId, groupId }: { tabId: TabId; groupId: string }
   const loadSequence = useRef(0);
   docRef.current = doc;
   const scrollKey = `${tabId}:${groupId}`;
+  const pageRequest = useNavigationStore((state) =>
+    state.documentPage?.tabId === tabId ? state.documentPage : null,
+  );
+  const handledPage = useRef<number | undefined>(undefined);
+  const [page, setPage] = useState<{ page: number; seq: number } | null>(null);
+  useEffect(() => {
+    if (pageRequest && pageRequest.seq !== handledPage.current) {
+      handledPage.current = pageRequest.seq;
+      setPage(pageRequest);
+      useNavigationStore.setState({ documentPage: null });
+    }
+  }, [pageRequest]);
   const scroll = scrollMemory.get(scrollKey) ?? 0;
   const onScroll = (top: number) => scrollMemory.set(scrollKey, top);
 
@@ -215,9 +228,9 @@ export function PreviewTab({ tabId, groupId }: { tabId: TabId; groupId: string }
         (content.previewUrl ? (
           <Suspense fallback={<p className="p-4 text-13 text-ink-3">正在加载阅读器…</p>}>
             <PdfReader
-              key={content.previewUrl}
+              key={`${content.previewUrl}:${page?.seq ?? 0}`}
               url={content.previewUrl}
-              scroll={scroll}
+              scroll={page ? page.page - 1 : scroll}
               onScroll={onScroll}
             />
           </Suspense>
@@ -253,9 +266,9 @@ export function PreviewTab({ tabId, groupId }: { tabId: TabId; groupId: string }
           {exported?.previewUrl ? (
             <Suspense fallback={<p className="p-4 text-13 text-ink-3">正在加载阅读器…</p>}>
               <PdfReader
-                key={exported.previewUrl}
+                key={`${exported.previewUrl}:${page?.seq ?? 0}`}
                 url={exported.previewUrl}
-                scroll={scroll}
+                scroll={page ? page.page - 1 : scroll}
                 onScroll={onScroll}
               />
             </Suspense>

@@ -281,18 +281,18 @@ export function WorkbenchShell({ home = false }: { home?: boolean }) {
           : await dela.canvas.read(sourceId)
         : await dela.workspace.read(entryId!);
       // pptx 的导出/快速预览定位：Canvas 资料用 sourceId，本地条目用条目 id。
+      // 成果和引用可用绝对路径打开，文件不一定已经在左侧目录展开。
+      const local =
+        entry?.kind === 'file' ||
+        (!entry && entryId !== null && /^(?:[a-z]:[\\/]|[\\/])/i.test(entryId));
       const officeRef: ResourceRef | undefined =
         content.format === 'pptx'
           ? sourceId && !sourceId.startsWith('shuiyuan-topic:')
             ? { type: 'canvas', id: sourceId }
-            : entry?.kind === 'file'
-              ? { type: 'workspace', id: entry.id }
+            : local && entryId
+              ? { type: 'workspace', id: entryId }
               : undefined
           : undefined;
-      // 聊天成果可以直接用绝对路径打开，文件不一定已经在左侧目录展开。
-      const local =
-        entry?.kind === 'file' ||
-        (!entry && entryId !== null && /^(?:[a-z]:[\\/]|[\\/])/i.test(entryId));
       return {
         content,
         shuiyuanTopicId: sourceId?.startsWith('shuiyuan-topic:')

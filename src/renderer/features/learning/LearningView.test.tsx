@@ -346,7 +346,9 @@ it('keeps past cross-course sync events neutral and collapsed while course actio
     },
   });
   await act(async () => root.render(<LearningView />));
-  const details = host.querySelector('details')!;
+  const details = [...host.querySelectorAll('details')].find((item) =>
+    item.querySelector('summary')?.textContent?.includes('上次同步记录'),
+  )!;
   expect(details.open).toBe(false);
   expect(details.querySelector('summary')!.textContent).toContain('上次同步记录');
   expect(details.querySelector('summary')!.textContent).toContain('10/28');
@@ -373,7 +375,9 @@ it('keeps past cross-course sync events neutral and collapsed while course actio
 it('shows current general problems separately from sync history', async () => {
   getState.mockResolvedValue({ ...state, warnings: ['本地课程目录无法读取'] });
   await act(async () => root.render(<LearningView />));
-  const details = host.querySelector('details')!;
+  const details = [...host.querySelectorAll('details')].find((item) =>
+    item.querySelector('summary')?.textContent?.includes('学习资料有'),
+  )!;
   expect(details.open).toBe(false);
   expect(details.querySelector('summary')!.textContent).toBe('学习资料有 1 项提示');
   expect(details.querySelector('[role="status"]')!.textContent).toContain('本地课程目录无法读取');
@@ -407,7 +411,9 @@ it('lists Canvas, WeChat and local references without treating provenance notice
   ];
   getState.mockResolvedValue({ ...state, courses: [{ ...courses[0]!, sources }] });
   await act(async () => root.render(<LearningView />));
-  const details = host.querySelector('details')!;
+  const details = [...host.querySelectorAll('details')].find((item) =>
+    item.querySelector('summary')?.textContent?.includes('资料来源'),
+  )!;
   expect(details.open).toBe(false);
   expect(details.querySelector('summary')!.textContent).toBe(
     '资料来源 · Canvas 1 / 微信 1 / 本地参考 1',
@@ -450,7 +456,9 @@ it('counts only actual file problems in the course warning summary', async () =>
     ],
   });
   await act(async () => root.render(<LearningView />));
-  const details = host.querySelector('details')!;
+  const details = [...host.querySelectorAll('details')].find((item) =>
+    item.querySelector('summary')?.textContent?.includes('本课程有'),
+  )!;
   expect(details.open).toBe(false);
   expect(details.querySelector('summary')!.textContent).toBe('本课程有 1 份资料需要处理');
   expect(details.querySelector('[role="status"]')!.textContent).toBe('第二讲：本地文件缺失');

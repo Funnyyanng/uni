@@ -25,6 +25,7 @@ import { ShuiyuanView } from '../features/shuiyuan';
 import { GlobalSearchDialog } from '../features/search/GlobalSearchDialog';
 import { TimetableView } from '../features/timetable';
 import { TodoView } from '../features/todo/TodoView';
+import { CloudDriveView } from '../features/CloudDriveView';
 import { LearningView } from '../features/learning/LearningView';
 import { TodayView } from '../features/today/TodayView';
 import { TaskCenterView } from '../features/jobs/TaskCenterView';
@@ -368,6 +369,7 @@ export default function App() {
                   {view === 'classroom' && <ClassroomView />}
                   {view === 'todo' && <TodoView request={todoRequest ?? undefined} />}
                   {view === 'learning' && <LearningView />}
+                  {view === 'cloud-drive' && <CloudDriveView />}
                   {view === 'today' && <TodayView />}
                   {view === 'jobs' && <TaskCenterView requestId={jobRequestId} />}
                   {view === 'life' && <LifeView date={lifeRequestDate} />}

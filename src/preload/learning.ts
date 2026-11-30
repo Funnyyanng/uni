@@ -10,6 +10,14 @@ import type {
 import { invoke, on } from './lib';
 
 export const learning = {
+  askCourse: (input: Parameters<LearningApi['askCourse']>[0]) =>
+    invoke('learning:ask-course', input),
+  resolveCitation: (input: Parameters<LearningApi['resolveCitation']>[0]) =>
+    invoke('learning:resolve-citation', input),
+  listConcepts: (id: number) => invoke('learning:list-concepts', id),
+  compileKnowledge: (input: Parameters<LearningApi['compileKnowledge']>[0]) =>
+    invoke('learning:compile-knowledge', input),
+  openCloudDrive: () => invoke('learning:open-cloud-drive'),
   getState: (options?: { includePractice?: boolean }) => invoke('learning:get-state', options),
   queryNotes: (input: LearningQuery) => invoke('learning:query-notes', input),
   queryPractice: (input: LearningPracticeQuery) => invoke('learning:query-practice', input),

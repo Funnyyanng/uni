@@ -29,8 +29,20 @@ function LearningImage({
   return <img {...props} src={src} alt={alt ?? ''} className="max-w-full rounded-control" />;
 }
 const components = { img: LearningImage };
+const courseEvidenceComponents: ComponentProps<typeof ChatMarkdown>['components'] = {
+  a: ({ children }) => <>{children}</>,
+  img: ({ alt }) => <span>{alt ?? ''}</span>,
+};
 
-export function LearningMarkdown({ children, entryId }: { children: string; entryId?: string }) {
+export function LearningMarkdown({
+  children,
+  entryId,
+  evidenceOnly = false,
+}: {
+  children: string;
+  entryId?: string;
+  evidenceOnly?: boolean;
+}) {
   const rehypePlugins: ComponentProps<typeof ChatMarkdown>['rehypePlugins'] = useMemo(
     () => [
       defaultRehypePlugins.raw!,
@@ -45,7 +57,7 @@ export function LearningMarkdown({ children, entryId }: { children: string; entr
       key={entryId}
       className="min-w-0 break-words text-13 leading-7 [&_img]:max-w-full"
       rehypePlugins={rehypePlugins}
-      components={components}
+      components={evidenceOnly ? courseEvidenceComponents : components}
     >
       {children}
     </ChatMarkdown>

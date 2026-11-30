@@ -51,7 +51,7 @@ class ExtractionCache:
                 digest.update(chunk)
         packages = sorted((distribution.metadata["Name"], distribution.version) for distribution in importlib.metadata.distributions())
         version = hashlib.sha256(Path(__file__).read_bytes() + json.dumps([sys.version, packages]).encode()).hexdigest()
-        artifact = {"outline": args.outline, "textPages": args.text_pages, "sections": args.sections}
+        artifact = {"searchText": args.search_text, "outline": args.outline, "textPages": args.text_pages, "sections": args.sections}
         self.info = {"enabled": True, "hit": False, "sourceHash": digest.hexdigest(), "readerVersion": version, "artifact": "outline" if args.outline else "text", "selection": args.text_pages or args.sections}
         key = hashlib.sha256(json.dumps([digest.hexdigest(), version, artifact], sort_keys=True).encode()).hexdigest()
         self.entry = self.root / key
@@ -425,6 +425,7 @@ def main():
     parser.add_argument("--pages", help="PDF pages to render, e.g. 1,3 (one-based)")
     parser.add_argument("--text-pages", help="Extract only these PDF pages or PPTX slides, e.g. 1,3-6")
     parser.add_argument("--sections", help="Extract DOCX/text section numbers from --outline, e.g. 2-4")
+    parser.add_argument("--search-text", action="store_true", help="Extract plain searchable text per PDF page without rendering images")
     parser.add_argument("--outline", action="store_true", help="Write a compact local title/keyword index without converting full body or images")
     parser.add_argument("--render-only", action="store_true", help="Render --pages without extracting or overwriting text")
     args = parser.parse_args()
@@ -441,6 +442,36 @@ def main():
         cache.finish(cached)
         return
     kind = document_kind(source)
+    if args.search_text:
+        if kind != "pdf" or args.outline or args.render_only or args.pages or args.text_pages or args.sections:
+            parser.error("--search-text requires a PDF and is exclusive")
+        import pypdfium2
+
+        with pypdfium2.PdfDocument(source) as pdf:
+            chunks, missing, page_index = [], [], []
+            line = 1
+            for index in range(len(pdf)):
+                page = pdf[index]
+                try:
+                    text_page = page.get_textpage()
+                    try:
+                        body = text_page.get_text_bounded().replace("\r\n", "\n").replace("\r", "\n").strip()
+                    finally:
+                        text_page.close()
+                finally:
+                    page.close()
+                if not body:
+                    missing.append(index + 1)
+                chunk = body + "\n\n"
+                end_line = line + chunk.count("\n") - 1
+                page_index.append({"page": index + 1, "startLine": line, "endLine": end_line})
+                line = end_line + 1
+                chunks.append(chunk)
+        content = output / "content.md"
+        content.write_text("".join(chunks), encoding="utf-8")
+        cache.finish({"status": "extracted", "content": str(content), "images": [], "warnings": [],
+                      "pageCount": len(chunks), "missingPages": missing, "pageIndex": page_index})
+        return
     if args.outline:
         cache.finish(write_outline(source, output, kind))
         return

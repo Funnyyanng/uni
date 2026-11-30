@@ -27,6 +27,7 @@ import { cn } from '../../lib/utils';
 import type { LearningAction, LearningSelection } from './learning-prompt';
 import { startLearning } from './start-learning';
 import { LearningStudyPanel } from './LearningStudyPanel';
+import { CourseKnowledge } from './CourseKnowledge';
 import { CanvasAssignments } from './CanvasAssignments';
 import { LearningJobProgress } from './LearningJobProgress';
 import { useLearningJobs } from './learning-jobs';
@@ -215,6 +216,7 @@ export function LearningView() {
             </Button>
           </div>
         </header>
+        {course && <CourseKnowledge key={course.id} course={course} />}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
           <SegmentedControl
             className="min-w-60"

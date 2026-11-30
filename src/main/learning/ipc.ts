@@ -20,6 +20,14 @@ import {
   restoreLearningNote,
 } from './note-revisions';
 
+import {
+  askCourse,
+  resolveCourseCitation,
+  listCourseConcepts,
+  compileCourseKnowledge,
+} from './knowledge';
+import { openCloudDrive } from '../cloud-drive';
+
 export function registerLearningIpc() {
   onLearningUpdate((event) => {
     for (const window of BrowserWindow.getAllWindows())
@@ -31,6 +39,11 @@ export function registerLearningIpc() {
       checkWorkspaceSender(event);
       return fn(input);
     });
+  handle('ask-course', askCourse);
+  handle('resolve-citation', resolveCourseCitation);
+  handle('list-concepts', listCourseConcepts);
+  handle('compile-knowledge', compileCourseKnowledge);
+  handle('open-cloud-drive', openCloudDrive);
   handle('query-notes', queryLearningNotes);
   handle('query-practice', queryLearningPractice);
   handle('get-practice', getLearningPractice);

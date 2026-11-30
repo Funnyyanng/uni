@@ -1,3 +1,4 @@
+import type { CourseAnswer, CourseCitation, CourseConcept } from './course-knowledge';
 import type { LearningScope, LearningScopeOutline } from './learning-scope';
 
 export interface LearningSource {
@@ -224,6 +225,16 @@ export interface LearningState {
 }
 
 export interface LearningApi {
+  askCourse(input: { courseId: number; question: string }): Promise<CourseAnswer>;
+  resolveCitation(
+    input: Pick<CourseCitation, 'sourceId' | 'revision'> & { courseId: number },
+  ): Promise<{ path: string; projectId: string }>;
+  listConcepts(courseId: number): Promise<CourseConcept[]>;
+  compileKnowledge(input: {
+    courseId: number;
+    sourceIds: string[];
+  }): Promise<{ added: number; reused: number; failures: string[] }>;
+  openCloudDrive(): Promise<void>;
   getState(options?: { includePractice?: boolean }): Promise<LearningState>;
   queryNotes(input: LearningQuery): Promise<LearningPage<LearningNote>>;
   queryPractice(input: LearningPracticeQuery): Promise<LearningPage<LearningPracticeSummary>>;

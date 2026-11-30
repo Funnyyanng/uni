@@ -264,3 +264,31 @@ export async function verifyModel(input: {
     )
     .join('');
 }
+
+export function courseModelIdentity(provider: StoredLlmProvider) {
+  return { provider: provider.id, url: provider.baseUrl, model: provider.model };
+}
+
+export async function completeCourseText(
+  provider: StoredLlmProvider,
+  instructions: string,
+  input: string,
+) {
+  const { completeSimple } = await import('@earendil-works/pi-ai/compat');
+  const { model, thinking } = await resolveModel(provider);
+  const reply = await completeSimple(
+    model,
+    {
+      systemPrompt: instructions,
+      messages: [{ role: 'user', content: input, timestamp: Date.now() }],
+    },
+    {
+      apiKey: provider.apiKey,
+      maxTokens: Math.min(model.maxTokens, 4096),
+      reasoning: thinking === 'off' ? undefined : thinking,
+      signal: AbortSignal.timeout(120_000),
+    },
+  );
+  if (reply.stopReason !== 'stop') throw new Error('模型未返回完整结果');
+  return reply.content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('');
+}
