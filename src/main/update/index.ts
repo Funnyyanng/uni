@@ -6,7 +6,7 @@ import { savedPendingInstall, setPendingInstall } from '../settings/prefs';
 import { failureEvent, initialUpdateState, reduceUpdate, type UpdateEvent } from './state';
 import type { UpdateReason, UpdateSnapshot, UpdateStep } from '../../shared/update';
 
-const DOWNLOAD_PAGE_URL = 'https://openlist.frameneo.com/@s/Dela_latest_release';
+const DOWNLOAD_PAGE_URL = 'https://github.com/Funnyyanng/Dela/releases';
 export const BACKGROUND_CHECK_INTERVAL = 2 * 60 * 60 * 1000;
 export const BACKGROUND_CHECK_DELAY = 30_000;
 export const PENDING_INSTALL_DELAY = 5_000;
@@ -170,7 +170,7 @@ function backgroundCheck(): void {
 }
 
 export function startBackgroundUpdateCheck(): () => void {
-  // Windows 与 macOS 的更新产物发布在同一 CDN 目录，后台检查共用同一条流程。
+  // Windows 与 macOS 共用更新检查流程。
   if (!updatesAvailable()) return () => {};
   const timer = setInterval(backgroundCheck, BACKGROUND_CHECK_INTERVAL);
   const initial = setTimeout(backgroundCheck, BACKGROUND_CHECK_DELAY);

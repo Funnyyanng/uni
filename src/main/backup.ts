@@ -188,8 +188,8 @@ export async function inspectBackupPath(path: string): Promise<BackupInspection>
       if (version !== 0 && version !== SCHEMA_VERSION)
         failures.push(
           version > SCHEMA_VERSION
-            ? '备份来自较新的数据库版本，请先升级 Dela 后再恢复'
-            : '备份的数据库版本与当前 Dela 不兼容',
+            ? '备份来自较新的数据库版本，请先升级 Uni 后再恢复'
+            : '备份的数据库版本与当前 Uni 不兼容',
         );
       if (db.pragma('quick_check', { simple: true }) !== 'ok')
         failures.push('数据库完整性检查未通过');

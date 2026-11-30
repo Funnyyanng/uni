@@ -722,7 +722,7 @@ export function AppShell({
                   sidebarCollapsed && 'opacity-0',
                 )}
               >
-                Dela
+                Uni
               </span>
             </div>
             <div className="flex-1" />

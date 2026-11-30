@@ -65,7 +65,7 @@ export async function exportSavedMarkdownPdf(
   const owner = BrowserWindow.getAllWindows().find(
     (window) => !window.isDestroyed() && isWorkspaceWindow(window.webContents.getURL()),
   );
-  if (!owner) throw new Error('PDF 导出页面尚未准备好，请打开 Dela 后重试');
+  if (!owner) throw new Error('PDF 导出页面尚未准备好，请打开 Uni 后重试');
   return renderMarkdownPdf(
     owner.webContents.getURL(),
     { entryId, title: source.title, text: source.text ?? '' },

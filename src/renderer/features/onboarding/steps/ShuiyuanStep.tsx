@@ -16,7 +16,7 @@ export function ShuiyuanStep({ onDone }: { onDone: () => void }) {
     return (
       <DesktopOnlyNotice
         description="水源的授权会话不会暴露给浏览器。"
-        title="水源社区仅在 Dela 桌面端可用"
+        title="水源社区仅在 Uni 桌面端可用"
       />
     );
   }

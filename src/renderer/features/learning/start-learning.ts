@@ -49,7 +49,7 @@ export async function startLearning(
   selection?: LearningSelection,
 ): Promise<void> {
   const api = window.dela?.jobs;
-  if (!api) throw new Error('请重新打开 Dela 以加载任务中心。');
+  if (!api) throw new Error('请重新打开 Uni 以加载任务中心。');
   const assignments = selection?.sources?.filter((source) => source.kind === 'assignment') ?? [];
   const sourceId =
     assignments.length === 1

@@ -26,7 +26,7 @@ jobs:
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
       DELA_REMOTE_HOST: ''
-      PACKAGED_APP: dist/mac-arm64/Dela.app
+      PACKAGED_APP: dist/mac-arm64/Uni.app
     steps:
       - uses: actions/checkout@v6
         with:
@@ -78,7 +78,7 @@ jobs:
         run: node scripts/verify-macos-package.ts "$PACKAGED_APP"
       - name: Smoke test packaged app and native dependencies
         run: |
-          "$PACKAGED_APP/Contents/MacOS/Dela" --smoke-test
+          "$PACKAGED_APP/Contents/MacOS/Uni" --smoke-test
           pnpm smoke:desktop "$PACKAGED_APP/Contents/Resources/app.asar"
           pnpm exec electron scripts/terminal-smoke.cjs "$PACKAGED_APP/Contents/Resources/app.asar"
       - uses: actions/upload-artifact@v6

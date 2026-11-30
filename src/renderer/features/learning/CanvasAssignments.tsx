@@ -33,7 +33,7 @@ export function CanvasAssignments({
     const api = window.dela?.todo;
     if (!api) {
       setRefreshing(false);
-      setError('暂时无法读取 Canvas 作业，请重新打开 Dela 后重试。');
+      setError('暂时无法读取 Canvas 作业，请重新打开 Uni 后重试。');
       return;
     }
     let active = true;

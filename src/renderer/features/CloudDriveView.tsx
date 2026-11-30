@@ -11,7 +11,7 @@ export function CloudDriveView() {
     setOpening(true);
     setError('');
     try {
-      if (!window.dela?.learning) throw new Error('请在 Dela 桌面版打开交大云盘');
+      if (!window.dela?.learning) throw new Error('请在 Uni 桌面版打开交大云盘');
       await window.dela.learning.openCloudDrive();
     } catch (cause) {
       setError(errorText(cause));

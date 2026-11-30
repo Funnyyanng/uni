@@ -12,10 +12,7 @@ export function MailStep({ onDone }: { onDone: () => void }) {
 
   if (!window.dela) {
     return (
-      <DesktopOnlyNotice
-        description="邮箱凭据不会暴露给浏览器。"
-        title="邮箱仅在 Dela 桌面端可用"
-      />
+      <DesktopOnlyNotice description="邮箱凭据不会暴露给浏览器。" title="邮箱仅在 Uni 桌面端可用" />
     );
   }
 

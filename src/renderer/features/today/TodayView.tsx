@@ -63,7 +63,7 @@ export function TodayView() {
   }, []);
   useEffect(() => {
     if (!window.dela) {
-      setErrors({ 连接: '请在 Dela 桌面应用中打开今天。' });
+      setErrors({ 连接: '请在 Uni 桌面应用中打开今天。' });
       setLoading(false);
       return;
     }

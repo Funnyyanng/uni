@@ -431,7 +431,7 @@ export function LifeView({ date }: { date?: string | null } = {}) {
         setSaving(false);
       });
   };
-  if (!api?.life) return <p className="p-8">请在 Dela 桌面端打开生活页面。</p>;
+  if (!api?.life) return <p className="p-8">请在 Uni 桌面端打开生活页面。</p>;
   const personal = todos.filter(
     (item) =>
       item.source === 'personal' &&

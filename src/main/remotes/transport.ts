@@ -75,7 +75,7 @@ export function locateSsh(binary: 'ssh' | 'sftp' = 'ssh'): string {
     throw new Error(
       process.platform === 'darwin'
         ? `未找到 macOS 系统 SSH 客户端（/usr/bin/${binary}），请检查系统环境`
-        : '未找到 SSH 客户端：请在「设置 › 应用 › 可选功能」安装 OpenSSH 客户端，或把 openssh 目录放到 Dela 资源目录后重试',
+        : '未找到 SSH 客户端：请在「设置 › 应用 › 可选功能」安装 OpenSSH 客户端，或把 openssh 目录放到 Uni 资源目录后重试',
     );
   located.set(binary, found);
   return found;

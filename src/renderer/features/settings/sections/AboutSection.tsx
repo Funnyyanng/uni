@@ -202,8 +202,8 @@ export function AboutSection() {
       <SectionHeader title="关于" />
       <section className="grid justify-items-center gap-1.5 px-6 pb-10 pt-6 text-center">
         <DelaBrand className="h-48 w-48" />
-        <h2 className="text-4xl font-script tracking-tight">Dela</h2>
-        <p className="text-13 text-ink-3">The world keeps changing. Dela stays with you.</p>
+        <h2 className="text-4xl font-script tracking-tight">Uni</h2>
+        <p className="text-13 text-ink-3">The world keeps changing. Uni stays with you.</p>
         <p className="mt-5 text-xs text-ink-3">版本 {window.dela?.version ?? '浏览器预览'}</p>
         <div className="mt-1 flex items-center justify-center gap-1.5">
           {projectLinks.map(({ icon, label, url }) => (

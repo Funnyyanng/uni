@@ -1,7 +1,7 @@
 <div align="center">
 
 <picture>
-  <img src="assets/Dela_white_bg.png" alt="Dela" width="160">
+  <img src="assets/Dela_white_bg.png" alt="Uni" width="160">
 </picture>
 
 </div>
@@ -15,21 +15,21 @@
 
 <div align="center">
 
-_The world keeps changing. Dela stays with you._
+_The world keeps changing. Uni stays with you._
 
 </div>
 
 ---
 
 > [!IMPORTANT]
-> 下载、安装或使用 Dela，即视为你已阅读并同意本项目的[使用条款](docs/terms.md)与[隐私条款](docs/privacy.md)。
+> 下载、安装或使用 Uni，即视为你已阅读并同意本项目的[使用条款](docs/terms.md)与[隐私条款](docs/privacy.md)。
 > 如果你不同意其中部分内容，可以跳过对应服务的配置、不提供该项凭据，从而仅使用其余功能；如果你不同意全部条款，请停止使用并卸载本软件。
 >
 > Demo 演示与下载见 [Dela 官网](https://dela.changyo.me)。
 
-Dela 是一款专门面向 SJTUer 的 Agent 产品。
+Uni（原 Dela）是一款专门面向 SJTUer 的 Agent 产品。
 
-Dela 的内核基于 Pi 构建，所有的校园服务功能都通过交大公开 API 和学校服务器交互。凭据经系统钥匙串加密后保存在本机，其余数据保存在本地，不上传服务器。
+Uni 的内核基于 Pi 构建，所有的校园服务功能都通过交大公开 API 和学校服务器交互。凭据经系统钥匙串加密后保存在本机，其余数据保存在本地，不上传服务器。
 
 ## 功能概览
 
@@ -47,15 +47,15 @@ Dela 的内核基于 Pi 构建，所有的校园服务功能都通过交大公�
 
 ### Agent 功能
 
-Dela Harness 基于 Pi 构建，可以作为一款通用 agent 产品使用，并且 Dela 在 Coding 领域进行了特别加强。
+Uni Harness 基于 Pi 构建，可以作为一款通用 agent 产品使用，并且 Uni 在 Coding 领域进行了特别加强。
 
-Dela 支持导入第三方 skills 和接入 MCPs，通过**内置的校园 skills** 可以快速获取到用户的校园信息数据，比如读取 Canvas 课程状态，获取 Canvas 课程资料，读取个人所有邮件，获取课表，获取水源讯息、按时间范围读取课堂语音文稿与批量保存文稿等等，详情可以直接阅读应用内的内置校园 skills。
+Uni 支持导入第三方 skills 和接入 MCPs，通过**内置的校园 skills** 可以快速获取到用户的校园信息数据，比如读取 Canvas 课程状态，获取 Canvas 课程资料，读取个人所有邮件，获取课表，获取水源讯息、按时间范围读取课堂语音文稿与批量保存文稿等等，详情可以直接阅读应用内的内置校园 skills。
 
-Dela 提供自定义的 `web_search` 工具接入（如 DeepSeek、Brave、Google，默认关闭，需自备 API KEY），还提供免费的 `web_fetch` 工具（默认开启）。
+Uni 提供自定义的 `web_search` 工具接入（如 DeepSeek、Brave、Google，默认关闭，需自备 API KEY），还提供免费的 `web_fetch` 工具（默认开启）。
 
-此外 Dela 还兼容大部分 Pi Packages 生态。可以安装 Pi 社区的 package（扩展、skills、提示模板），来源支持 npm、git 与本地目录；扩展与 Dela 同权限运行，安装前请确认来源可信。
+Uni 还兼容大部分 Pi Packages 生态。可以安装 Pi 社区的 package（扩展、skills、提示模板），来源支持 npm、git 与本地目录；扩展与 Uni 同权限运行，安装前请确认来源可信。
 
-Dela 的 **remote project** 可以把远端服务器目录登记为项目：通过 SSH 建立连接后，Dela 上传 helper runtime 维持本机与服务器之间的稳定通道，Agent 的读写与命令直接在服务器上执行，远端目录变化实时同步到文件树。远端文件可在应用内预览与下载。
+Uni 的 **remote project** 可以把远端服务器目录登记为项目：通过 SSH 建立连接后，Uni 上传 helper runtime 维持本机与服务器之间的稳定通道，Agent 的读写与命令直接在服务器上执行，远端目录变化实时同步到文件树。远端文件可在应用内预览与下载。
 
 ### 工作台功能
 
@@ -80,7 +80,7 @@ Dela 的 **remote project** 可以把远端服务器目录登记为项目：通�
 
 ## 下载安装
 
-从 [Dela 官网](https://dela.changyo.me) 或 [GitHub Releases](https://github.com/Chang-Yo/Dela/releases/latest) 下载对应平台的安装包。Dela 支持应用内更新。
+原版 Dela 的安装包在 [Dela 官网](https://dela.changyo.me) 和[上游 GitHub Releases](https://github.com/Chang-Yo/Dela/releases/latest) 提供。可按下方步骤从当前仓库构建 Uni。
 
 ## 本地开发
 

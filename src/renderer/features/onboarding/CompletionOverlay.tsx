@@ -53,7 +53,7 @@ export function CompletionOverlay({ onFinished }: { onFinished: () => void }) {
             initial={{ opacity: 0, y: 10 }}
             transition={{ delay: line2AtSeconds, duration: lineSeconds, ease: 'easeOut' }}
           >
-            Dela always stays with you
+            Uni always stays with you
           </motion.span>
         </h1>
       </motion.div>

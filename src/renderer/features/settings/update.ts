@@ -69,14 +69,14 @@ export function updateView(state: UpdateSnapshot): UpdateView {
       };
     case 'ready':
       return {
-        status: '更新已下载，安装时将退出 Dela 并打开安装向导',
+        status: '更新已下载，安装时将退出 Uni 并打开安装向导',
         action: 'install',
         label: '安装更新',
         progress: null,
       };
     case 'installing':
       return {
-        status: '正在打开安装向导，Dela 即将退出',
+        status: '正在打开安装向导，Uni 即将退出',
         action: null,
         label: null,
         progress: null,
@@ -133,7 +133,7 @@ export const useUpdateState = create<UpdateState>((set, get) => ({
     if (!api) return;
     attached = true;
     if (window.dela?.updatedOnLaunch) {
-      showToast({ variant: 'success', title: `已更新至 Dela ${window.dela.version}` });
+      showToast({ variant: 'success', title: `已更新至 Uni ${window.dela.version}` });
     }
     const receive = (snapshot: UpdateSnapshot) => {
       const previous = get().snapshot;

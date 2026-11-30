@@ -20,7 +20,7 @@ Var DelaAutoStart
 
 !macro customCheckAppRunning
   SetDetailsPrint listonly
-  DetailPrint "开始安装 Dela，目标目录：$INSTDIR"
+  DetailPrint "开始安装 Uni，目标目录：$INSTDIR"
   !insertmacro IS_POWERSHELL_AVAILABLE
   !insertmacro _CHECK_APP_RUNNING
 !macroend
@@ -35,17 +35,17 @@ Var DelaAutoStart
   !define MUI_PAGE_CUSTOMFUNCTION_SHOW DelaInstallDetails
   Function DelaInstallDetails
     SetDetailsPrint textonly
-    DetailPrint "开始安装 Dela，目标目录：$INSTDIR"
+    DetailPrint "开始安装 Uni，目标目录：$INSTDIR"
   FunctionEnd
 
   Function DelaOptionsPageCreate
-    !insertmacro MUI_HEADER_TEXT "安装选项" "选择 Dela 安装后的启动行为。"
+    !insertmacro MUI_HEADER_TEXT "安装选项" "选择 Uni 安装后的启动行为。"
     nsDialogs::Create 1018
     Pop $0
     ${If} $0 == error
       Abort
     ${EndIf}
-    ${NSD_CreateCheckbox} 0 0 100% 12u "开机时启动 Dela（启动到托盘）"
+    ${NSD_CreateCheckbox} 0 0 100% 12u "开机时启动 Uni（启动到托盘）"
     Pop $DelaAutoStartCheckbox
     ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "io.dela.desktop"
     ${If} $0 == ""
@@ -73,11 +73,16 @@ Var DelaAutoStart
 !macro customInstall
   # 静默安装不会显示选项页，此时变量为空：保留原有启动项，不能把升级当成取消勾选。
   ${If} $DelaAutoStart == "1"
-    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "io.dela.desktop" '"$INSTDIR\Dela.exe" --hidden'
+    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "io.dela.desktop" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --hidden'
   ${ElseIf} $DelaAutoStart == "0"
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "io.dela.desktop"
+  ${Else}
+    ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "io.dela.desktop"
+    ${If} $0 != ""
+      WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "io.dela.desktop" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --hidden'
+    ${EndIf}
   ${EndIf}
-  DetailPrint "应用文件和快捷方式安装完成。请完成向导以启动 Dela。"
+  DetailPrint "应用文件和快捷方式安装完成。请完成向导以启动 Uni。"
 !macroend
 
 !macro customUnInstall

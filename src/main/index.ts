@@ -168,9 +168,9 @@ app
       Menu.setApplicationMenu(
         Menu.buildFromTemplate([
           {
-            label: 'Dela',
+            label: 'Uni',
             submenu: [
-              { role: 'about' },
+              { role: 'about', label: '关于 Uni' },
               { label: '设置…', click: action('open-settings') },
               { type: 'separator' },
               { role: 'services' },
@@ -179,7 +179,7 @@ app
               { role: 'hideOthers' },
               { role: 'unhide' },
               { type: 'separator' },
-              { role: 'quit' },
+              { role: 'quit', label: '退出 Uni' },
             ],
           },
           {
@@ -342,7 +342,7 @@ app
     // 没有这个 catch 只会留下未处理的 rejection，用户看到的是「窗口一直不出现、也没提示」。
     console.error(error);
     if (!smokeTest) {
-      dialog.showErrorBox('Dela 无法启动', error instanceof Error ? error.message : String(error));
+      dialog.showErrorBox('Uni 无法启动', error instanceof Error ? error.message : String(error));
     }
     app.exit(1);
   });
@@ -421,7 +421,7 @@ async function createWindow(): Promise<void> {
       defaultId: 1,
       cancelId: 1,
       title: '仍有未保存的内容',
-      message: '有未保存的笔记或未发送的邮件，确定抛弃并退出 Dela 吗？',
+      message: '有未保存的笔记或未发送的邮件，确定抛弃并退出 Uni 吗？',
     });
     if (choice === 0) {
       quitting = wasQuitting;
@@ -539,7 +539,7 @@ function refreshTrayMenu(): void {
     showMainWindow(window);
     window.webContents.send('window:tray-action', value);
   };
-  tray.setToolTip(pendingJobCount ? `Dela · ${pendingJobCount} 项任务` : 'Dela');
+  tray.setToolTip(pendingJobCount ? `Uni · ${pendingJobCount} 项任务` : 'Uni');
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: '今天', click: action('open-today') },
@@ -551,7 +551,7 @@ function refreshTrayMenu(): void {
       { label: '新建对话', click: action('new-chat') },
       { label: '新建项目', click: action('new-project') },
       { type: 'separator' },
-      { label: '退出 Dela', click: quitApp },
+      { label: '退出 Uni', click: quitApp },
     ]),
   );
 }

@@ -15,7 +15,7 @@ export function CanvasStep({ onDone }: { onDone: () => void }) {
     return (
       <DesktopOnlyNotice
         description="Canvas Token 与课程缓存不会暴露给浏览器。"
-        title="Canvas 仅在 Dela 桌面端可用"
+        title="Canvas 仅在 Uni 桌面端可用"
       />
     );
   }

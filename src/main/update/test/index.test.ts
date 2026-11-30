@@ -228,7 +228,5 @@ it('清除待装标记失败时不启动安装器', async () => {
 
 it('手动下载兜底指向 CDN 分享页', async () => {
   await invoke('open-download-page');
-  expect(mocks.openExternal).toHaveBeenCalledWith(
-    'https://openlist.frameneo.com/@s/Dela_latest_release',
-  );
+  expect(mocks.openExternal).toHaveBeenCalledWith('https://github.com/Funnyyanng/Dela/releases');
 });

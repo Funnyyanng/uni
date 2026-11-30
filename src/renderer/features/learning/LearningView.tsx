@@ -122,7 +122,7 @@ export function LearningView() {
   if (!window.dela?.learning) {
     return (
       <DesktopOnlyNotice
-        title="学习中心仅在 Dela 桌面端可用"
+        title="学习中心仅在 Uni 桌面端可用"
         description="在这里继续课程作业、整理笔记，并记录每一次真实练习。"
       />
     );

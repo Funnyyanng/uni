@@ -1,5 +1,5 @@
 appId: io.dela.desktop
-productName: Dela
+productName: Uni
 artifactName: '${productName}-${version}-${os}-${arch}.${ext}'
 icon: assets/Dela_white_bg.png
 asar: true
@@ -46,12 +46,11 @@ extraResources:
       - 'LICENSE-*.txt'
       - 'README.md'
 npmRebuild: false
+publish:
+  provider: github
+  owner: Funnyyanng
+  repo: Dela
 win:
-  publish:
-    provider: generic
-    url: https://openlist.frameneo.com/sd/Dela_latest_release/
-    channel: latest
-    useMultipleRangeRequest: false
   extraResources:
     - from: vendor/openssh
       to: openssh
@@ -74,13 +73,6 @@ win:
 mac:
   icon: out/main/icons/Dela_white_bg.png
   category: public.app-category.productivity
-  # 与 Windows 同一个 CDN 目录：electron-updater 据此生成 latest-mac.yml 并把
-  # app-update.yml 打进 .app；mac 更新走 zip，dmg 仅供首次安装。
-  publish:
-    provider: generic
-    url: https://openlist.frameneo.com/sd/Dela_latest_release/
-    channel: latest
-    useMultipleRangeRequest: false
   target:
     - target: dmg
       arch:

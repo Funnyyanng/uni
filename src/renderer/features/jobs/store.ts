@@ -16,7 +16,7 @@ export const useJobs = create<{
   error: null,
   refresh: async () => {
     if (!window.dela?.jobs) {
-      set({ loading: false, error: '任务中心尚未加载，请重新打开 Dela。' });
+      set({ loading: false, error: '任务中心尚未加载，请重新打开 Uni。' });
       return;
     }
     try {

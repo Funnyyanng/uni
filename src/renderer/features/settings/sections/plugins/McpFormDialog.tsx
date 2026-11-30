@@ -119,7 +119,7 @@ export function McpFormDialog({
                 value={envText}
               />
               <span className="text-xs leading-relaxed text-ink-3">
-                子进程默认继承 Dela 进程的环境变量；env 值将以明文保存在本地数据库中。
+                子进程默认继承 Uni 进程的环境变量；env 值将以明文保存在本地数据库中。
               </span>
             </label>
             {error && (

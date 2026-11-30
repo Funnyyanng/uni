@@ -161,7 +161,7 @@ export function BackupSettings() {
             当前数据快照：{restored.previousSnapshot}（外部目录未包含，原文件保留在原处）
           </p>
           <p className="text-sm text-ink-3">
-            启用将重启 Dela，载入恢复的聊天、任务和文件；之后可以在这里返回原数据目录。
+            启用将重启 Uni，载入恢复的聊天、任务和文件；之后可以在这里返回原数据目录。
           </p>
           <Button
             size="sm"
