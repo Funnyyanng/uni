@@ -1,3 +1,4 @@
+import { statSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -29,7 +30,10 @@ vi.mock('../../resources', () => ({
 }));
 vi.mock('../../agent/skills', () => ({ ensureBuiltinSkills: vi.fn() }));
 vi.mock('../../canvas/local-bindings', () => ({
-  localCanvasSignature: (path: string) => path,
+  localCanvasSignature: (path: string) => {
+    const info = statSync(path, { bigint: true });
+    return `${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+  },
   localCanvasHash: async (path: string) => {
     const { readFile } = await import('node:fs/promises');
     return createHash('sha256')
@@ -126,6 +130,23 @@ it('searches original text without calling the model', async () => {
   expect(result.citations[0]?.unit).toBe(2);
   expect(result.answer).toBe('');
   expect(mocks.complete).not.toHaveBeenCalled();
+});
+
+it('reuses decoded source text on warm searches and discards it as soon as the file changes', async () => {
+  const prepare = vi.spyOn(db, 'prepare');
+  const query = { courseId: 1, question: '利息税盾', searchOnly: true };
+  expect((await askCourse(query)).citations[0]?.unit).toBe(2);
+  expect(prepare.mock.calls.some(([sql]) => sql.includes('SELECT revision, body'))).toBe(true);
+  prepare.mockClear();
+  expect((await askCourse(query)).citations[0]?.unit).toBe(2);
+  expect(prepare.mock.calls.some(([sql]) => sql.includes('SELECT revision, body'))).toBe(false);
+
+  await writeFile(path, '新的材料已经替换原始文件。');
+  const changed = await askCourse(query);
+  expect(changed.citations).toEqual([]);
+  expect(changed.sourceIssues?.[0]?.reason).toContain('版本已变化');
+  expect(mocks.complete).not.toHaveBeenCalled();
+  prepare.mockRestore();
 });
 
 it('rejects missing inline citations and resumes at the first incomplete group', async () => {

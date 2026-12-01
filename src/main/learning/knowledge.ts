@@ -64,7 +64,16 @@ type LectureDraft = z.infer<typeof conceptSchema>;
 type LectureCheckpoint = { draft: LectureDraft; reviewed: boolean };
 type VisualPage = z.infer<typeof pageEvidenceSchema>;
 type Evidence = Omit<CourseCitation, 'id' | 'excerpt'> & { text: string };
+type IndexedSource = { path: string; units: Evidence[]; missing: number[]; visual: number[] };
+const sourceCache = new Map<string, { signature: string; size: number; value: IndexedSource }>();
+const maxSourceCacheBytes = 32 * 1024 * 1024;
+let sourceCacheBytes = 0;
+const normalizedEvidence = new WeakMap<
+  { title: string; text: string },
+  { originalTitle: string; originalBody: string; title: string; body: string }
+>();
 type IndexedCourse = {
+  course: LearningCourse;
   evidence: Evidence[];
   indexed: number;
   unavailable: number;
@@ -249,14 +258,14 @@ async function buildIndex(id: number): Promise<IndexedCourse> {
       });
     }
   }
-  return { evidence, indexed, unavailable: sourceIssues.length, sourceIssues };
+  return { course, evidence, indexed, unavailable: sourceIssues.length, sourceIssues };
 }
 
 async function indexSource(
   course: LearningCourse,
   { sourceId, title, localPath, revision }: LearningCourse['sources'][number],
   signal?: AbortSignal,
-) {
+): Promise<IndexedSource> {
   signal?.throwIfAborted();
   if (!localPath) throw new Error('资料尚未下载');
   if (!formats.has(extname(localPath).toLowerCase())) throw new Error('这种格式暂无法提取正文');
@@ -264,34 +273,61 @@ async function indexSource(
   const info = await stat(path);
   if (!info.isFile() || info.size > 64 * 1024 * 1024) throw new Error('超过正文索引上限');
   const fileSignature = localCanvasSignature(path);
-  const signature = `${indexVersion}:${revision}:${fileSignature}`;
+  const sourceVersion = `${indexVersion}:${revision}:`;
+  const signature = sourceVersion + fileSignature;
+  const cacheId = JSON.stringify([course.id, sourceId, title, path]);
+  const memory = sourceCache.get(cacheId);
+  if (memory) {
+    sourceCache.delete(cacheId);
+    if (memory.signature === signature) {
+      sourceCache.set(cacheId, memory);
+      return memory.value;
+    }
+    sourceCacheBytes -= memory.size;
+  }
+
   const db = database();
   const row = db
     .prepare(
       'SELECT revision, body FROM course_knowledge_sources WHERE course_id=? AND source_id=?',
     )
     .get(course.id, sourceId) as { revision: string; body: string } | undefined;
-  let extracted: Awaited<ReturnType<typeof extract>>;
-  if (row?.revision === signature) extracted = JSON.parse(row.body);
-  else {
-    extracted = await extract(path, signal);
-    signal?.throwIfAborted();
-    if ((await localCanvasHash(path)) !== revision || localCanvasSignature(path) !== fileSignature)
-      throw new Error('来源版本已变化，请重新选择资料');
-    if (extracted.units.length || extracted.visual.length)
-      db.prepare('INSERT OR REPLACE INTO course_knowledge_sources VALUES (?,?,?,?)').run(
-        course.id,
-        sourceId,
-        signature,
-        JSON.stringify(extracted),
-      );
-  }
-  return {
+  if (
+    row?.revision !== signature &&
+    ((await localCanvasHash(path)) !== revision || localCanvasSignature(path) !== fileSignature)
+  )
+    throw new Error('来源版本已变化，请重新选择资料');
+  signal?.throwIfAborted();
+  const extracted: Awaited<ReturnType<typeof extract>> = row?.revision.startsWith(sourceVersion)
+    ? JSON.parse(row.body)
+    : await extract(path, signal);
+  signal?.throwIfAborted();
+  if (localCanvasSignature(path) !== fileSignature)
+    throw new Error('来源版本已变化，请重新选择资料');
+  if (row?.revision !== signature && (extracted.units.length || extracted.visual.length))
+    db.prepare('INSERT OR REPLACE INTO course_knowledge_sources VALUES (?,?,?,?)').run(
+      course.id,
+      sourceId,
+      signature,
+      JSON.stringify(extracted),
+    );
+  const value = {
     path,
     units: extracted.units.map((unit) => ({ ...unit, sourceId, title, revision })),
     missing: extracted.missing,
     visual: extracted.visual,
   };
+  const size = value.units.reduce((sum, unit) => sum + 4 * unit.text.length + 256, 256);
+  if (size <= maxSourceCacheBytes) {
+    while (sourceCache.size >= 96 || sourceCacheBytes + size > maxSourceCacheBytes) {
+      const [oldest, cached] = sourceCache.entries().next().value!;
+      sourceCache.delete(oldest);
+      sourceCacheBytes -= cached.size;
+    }
+    sourceCache.set(cacheId, { signature, size, value });
+    sourceCacheBytes += size;
+  }
+  return value;
 }
 
 export function rankCourseEvidence<T extends { title: string; text: string }>(
@@ -306,8 +342,21 @@ export function rankCourseEvidence<T extends { title: string; text: string }>(
   }
   return evidence
     .map((item) => {
-      const body = item.text.toLowerCase().normalize('NFKC');
-      const title = item.title.toLowerCase().normalize('NFKC');
+      let normalized = normalizedEvidence.get(item);
+      if (
+        !normalized ||
+        normalized.originalBody !== item.text ||
+        normalized.originalTitle !== item.title
+      ) {
+        normalized = {
+          originalBody: item.text,
+          originalTitle: item.title,
+          body: item.text.toLowerCase().normalize('NFKC'),
+          title: item.title.toLowerCase().normalize('NFKC'),
+        };
+        normalizedEvidence.set(item, normalized);
+      }
+      const { body, title } = normalized;
       let score = 0;
       let offset = 0;
       let strongest = 0;
@@ -336,18 +385,18 @@ export async function askCourse(raw: unknown): Promise<CourseAnswer> {
       includeVisual: z.boolean().optional(),
     })
     .parse(raw);
-  const { evidence, ...coverage } = await indexCourse(input.courseId);
+  const { course, evidence, ...coverage } = await indexCourse(input.courseId);
   const visualEvidence: Evidence[] = [];
   if (!input.searchOnly || input.includeVisual) {
     const native = new Map(
       evidence.map((entry) => [`${entry.sourceId}:${entry.unit}`, entry.text]),
     );
     const available = new Set(
-      courseOf(input.courseId)
-        .sources.filter(({ localPath, warning }) => localPath && !warning)
+      course.sources
+        .filter(({ localPath, warning }) => localPath && !warning)
         .map(({ sourceId }) => sourceId),
     );
-    for (const { citations } of await listCourseConcepts(input.courseId)) {
+    for (const { citations } of courseConcepts(course)) {
       for (const { visual, excerpt, id: _id, ...entry } of citations) {
         if (!visual?.text || !available.has(entry.sourceId)) continue;
         visualEvidence.push({
@@ -444,13 +493,14 @@ export async function resolveCourseCitation(raw: unknown) {
 }
 
 export async function listCourseConcepts(raw: unknown): Promise<CourseConcept[]> {
-  const id = courseId.parse(raw);
-  const course = courseOf(id);
+  return courseConcepts(courseOf(courseId.parse(raw)));
+}
+function courseConcepts(course: LearningCourse): CourseConcept[] {
   const rows = database()
     .prepare(
       'SELECT source_id, revision, body FROM course_knowledge_concepts WHERE course_id=? ORDER BY source_id, unit',
     )
-    .all(id) as { source_id: string; revision: string; body: string }[];
+    .all(course.id) as { source_id: string; revision: string; body: string }[];
   const active = new Map(course.sources.map((source) => [source.sourceId, source.revision]));
   return rows
     .filter((row) => active.get(row.source_id) === row.revision)
