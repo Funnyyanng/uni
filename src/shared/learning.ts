@@ -225,15 +225,15 @@ export interface LearningState {
 }
 
 export interface LearningApi {
-  askCourse(input: { courseId: number; question: string }): Promise<CourseAnswer>;
+  askCourse(input: {
+    courseId: number;
+    question: string;
+    searchOnly?: boolean;
+  }): Promise<CourseAnswer>;
   resolveCitation(
     input: Pick<CourseCitation, 'sourceId' | 'revision'> & { courseId: number },
   ): Promise<{ path: string; projectId: string }>;
   listConcepts(courseId: number): Promise<CourseConcept[]>;
-  compileKnowledge(input: {
-    courseId: number;
-    sourceIds: string[];
-  }): Promise<{ added: number; reused: number; failures: string[] }>;
   openCloudDrive(): Promise<void>;
   getState(options?: { includePractice?: boolean }): Promise<LearningState>;
   queryNotes(input: LearningQuery): Promise<LearningPage<LearningNote>>;

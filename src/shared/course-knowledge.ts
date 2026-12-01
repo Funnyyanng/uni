@@ -13,6 +13,7 @@ export interface CourseAnswer {
   citations: CourseCitation[];
   indexed: number;
   unavailable: number;
+  sourceIssues?: { sourceId: string; title: string; reason: string }[];
   warning?: string;
 }
 

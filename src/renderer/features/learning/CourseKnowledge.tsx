@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, BookOpen, LoaderCircle } from 'lucide-react';
 import type { LearningCourse } from '../../../shared/learning';
 import {
@@ -11,16 +11,38 @@ import { Button } from '../../components/ui/button';
 import { useNavigationStore } from '../../navigation/view';
 import { errorText } from '../../workspace/store';
 import { LearningMarkdown } from './LearningMarkdown';
+import { jobLabels } from '../jobs/JobCard';
+import { useInitializeJobs, useJobs } from '../jobs/store';
 
 const lastAnswers = new Map<number, { question: string; result: CourseAnswer }>();
 
-export function CourseKnowledge({ course }: { course: LearningCourse }) {
+export function CourseKnowledge({
+  course,
+  reveal: show,
+}: {
+  course: LearningCourse;
+  reveal?: number;
+}) {
   const [question, setQuestion] = useState(() => lastAnswers.get(course.id)?.question ?? '');
   const [result, setResult] = useState(() => lastAnswers.get(course.id)?.result);
   const [error, setError] = useState('');
-  const [asking, setAsking] = useState(false);
-  const [compiling, setCompiling] = useState(false);
-  const [progress, setProgress] = useState('');
+  const [asking, setAsking] = useState<'answer' | 'search' | null>(null);
+  const [starting, setStarting] = useState(false);
+  const details = useRef<HTMLDetailsElement>(null);
+  useInitializeJobs();
+  const job = useJobs((state) =>
+    state.jobs.findLast(
+      (item) =>
+        item.action === 'knowledge' && item.courseId === course.id && item.domain === 'learning',
+    ),
+  );
+  const compiling = starting || job?.status === 'queued' || job?.status === 'running';
+  const finishedAt = job?.finishedAt;
+  useEffect(() => {
+    if (show === undefined || !details.current) return;
+    details.current.open = true;
+    details.current.scrollIntoView?.({ block: 'nearest' });
+  }, [show]);
   const [selected, setSelected] = useState<string[]>([]);
   const [concepts, setConcepts] = useState<CourseConcept[]>([]);
   const [filter, setFilter] = useState('');
@@ -38,21 +60,21 @@ export function CourseKnowledge({ course }: { course: LearningCourse }) {
     return () => {
       mounted = false;
     };
-  }, [api, course.id]);
+  }, [api, course.id, finishedAt]);
 
-  async function ask() {
+  async function ask(searchOnly = false) {
     if (!api || asking || question.trim().length < 2) return;
-    setAsking(true);
+    setAsking(searchOnly ? 'search' : 'answer');
     setError('');
     setResult(undefined);
     try {
-      const next = await api.askCourse({ courseId: course.id, question });
+      const next = await api.askCourse({ courseId: course.id, question, searchOnly });
       lastAnswers.set(course.id, { question, result: next });
       setResult(next);
     } catch (cause) {
       setError(errorText(cause));
     } finally {
-      setAsking(false);
+      setAsking(null);
     }
   }
 
@@ -76,26 +98,24 @@ export function CourseKnowledge({ course }: { course: LearningCourse }) {
   }
 
   async function compile() {
-    if (!api || compiling || !selected.length) return;
-    setCompiling(true);
-    setProgress('');
+    const jobs = window.dela?.jobs;
+    if (!jobs || compiling || !selected.length) return;
+    setStarting(true);
     setError('');
     try {
-      const { added, reused, failures } = await api.compileKnowledge({
+      await jobs.enqueue({
+        domain: 'learning',
+        action: 'knowledge',
+        projectId: course.projectId,
         courseId: course.id,
         sourceIds: selected,
+        title: `整理课程知识库 · ${course.name}`,
       });
-      setProgress(`已整理 ${added} 组，复用 ${reused} 组`);
-      if (failures.length) setError(failures.join('；'));
+      await useJobs.getState().refresh();
     } catch (cause) {
       setError(errorText(cause));
     } finally {
-      try {
-        setConcepts(await api.listConcepts(course.id));
-      } catch (cause) {
-        setError(errorText(cause));
-      }
-      setCompiling(false);
+      setStarting(false);
     }
   }
 
@@ -137,9 +157,17 @@ export function CourseKnowledge({ course }: { course: LearningCourse }) {
           placeholder="例如：按公允价格回购，为什么每股价值不变？"
           onChange={(event) => setQuestion(event.target.value)}
         />
-        <Button type="submit" disabled={asking || question.trim().length < 2}>
-          {asking && <LoaderCircle className="animate-spin" />}{' '}
-          {asking ? '正在检索及回答' : '查资料并回答'}
+        <Button type="submit" disabled={asking !== null || question.trim().length < 2}>
+          {asking === 'answer' && <LoaderCircle className="animate-spin" />}
+          {asking === 'answer' ? '正在检索及回答' : '查资料并回答'}
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          disabled={asking !== null || question.trim().length < 2}
+          onClick={() => void ask(true)}
+        >
+          {asking === 'search' ? '正在检索' : '只查原文'}
         </Button>
       </form>
       {error && (
@@ -153,6 +181,18 @@ export function CourseKnowledge({ course }: { course: LearningCourse }) {
             已检索 {result.indexed} 份资料
             {result.unavailable > 0 && ` · ${result.unavailable} 份未下载或无法提取正文`}
           </p>
+          {!!result.sourceIssues?.length && (
+            <details className="text-xs text-ink-3">
+              <summary className="cursor-pointer">查看无法检索的资料</summary>
+              <ul className="mt-1 space-y-1">
+                {result.sourceIssues.map(({ sourceId, title, reason }) => (
+                  <li key={sourceId}>
+                    {title} · {reason}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
           {result.warning && <p className="text-xs text-orange">{result.warning}</p>}
           {result.answer && <LearningMarkdown evidenceOnly>{result.answer}</LearningMarkdown>}
           {result.citations.map((citation) => (
@@ -166,7 +206,7 @@ export function CourseKnowledge({ course }: { course: LearningCourse }) {
           ))}
         </div>
       )}
-      <details className="space-y-3 border-t border-line pt-3">
+      <details ref={details} className="space-y-3 border-t border-line pt-3">
         <summary className="cursor-pointer text-sm font-medium">课程知识库</summary>
         <div className="space-y-3 pt-2">
           <div className="flex flex-wrap items-center gap-2">
@@ -199,13 +239,24 @@ export function CourseKnowledge({ course }: { course: LearningCourse }) {
               disabled={compiling || selected.length === 0}
               onClick={() => void compile()}
             >
-              {compiling ? '正在整理知识点' : '自动整理知识点'}
+              {compiling ? '任务处理中' : '整理所选课件'}
             </Button>
           </div>
-          {progress && (
-            <p role="status" className="text-xs text-ink-3">
-              {progress}
-            </p>
+          {job && (
+            <div className="space-y-1" role="status">
+              <p className="text-xs text-ink-3">
+                {jobLabels[job.status]} · {job.stage}
+              </p>
+              {job.result && <p className="text-xs text-ink-3">{job.result}</p>}
+              {job.error && <p className="whitespace-pre-wrap text-xs text-red">{job.error}</p>}
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => useNavigationStore.getState().openJob(job.id)}
+              >
+                查看任务
+              </Button>
+            </div>
           )}
           {concepts.length > 0 && (
             <input

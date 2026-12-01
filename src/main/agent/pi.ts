@@ -9,7 +9,8 @@ import {
   LLM_DEFAULT_CONTEXT_WINDOW,
   LLM_DEFAULT_OUTPUT_TOKENS,
 } from '../../shared/llm-presets';
-import { kimiCacheOptions } from './kimi-cache';
+import type { ContextUsageView } from '../../shared/session';
+import { isKimiCodingEndpoint, kimiCacheOptions } from './kimi-cache';
 import { taskStepTool } from './task-step';
 import { shutdownSession } from './session-lifecycle';
 
@@ -266,16 +267,31 @@ export async function verifyModel(input: {
 }
 
 export function courseModelIdentity(provider: StoredLlmProvider) {
-  return { provider: provider.id, url: provider.baseUrl, model: provider.model };
+  return {
+    provider: provider.id,
+    url: provider.baseUrl,
+    model: provider.model,
+    settings: provider.modelConfigs?.[provider.model],
+  };
 }
 
 export async function completeCourseText(
   provider: StoredLlmProvider,
   instructions: string,
   input: string,
+  options: {
+    signal?: AbortSignal;
+    onUsage?: (usage: ContextUsageView) => void;
+    maxTokens?: number;
+    boundedReasoning?: boolean;
+  } = {},
 ) {
   const { completeSimple } = await import('@earendil-works/pi-ai/compat');
   const { model, thinking } = await resolveModel(provider);
+  const kimiLowEffort =
+    options.boundedReasoning &&
+    isKimiCodingEndpoint(model.baseUrl) &&
+    /^(?:k3(?:-256k|\.1-pro(?:-highspeed)?)?|kimi-for-coding)$/.test(model.id);
   const reply = await completeSimple(
     model,
     {
@@ -284,11 +300,28 @@ export async function completeCourseText(
     },
     {
       apiKey: provider.apiKey,
-      maxTokens: Math.min(model.maxTokens, 4096),
-      reasoning: thinking === 'off' ? undefined : thinking,
-      signal: AbortSignal.timeout(120_000),
+      maxTokens: Math.min(model.maxTokens, options.maxTokens ?? 4096),
+      reasoning: thinking === 'off' ? undefined : options.boundedReasoning ? 'low' : thinking,
+      ...(kimiLowEffort
+        ? { onPayload: (payload: unknown) => ({ ...(payload as object), reasoning_effort: 'low' }) }
+        : {}),
+      signal: options.signal
+        ? AbortSignal.any([options.signal, AbortSignal.timeout(120_000)])
+        : AbortSignal.timeout(120_000),
     },
   );
+  options.signal?.throwIfAborted();
+  const { input: inputTokens, output, cacheRead, cacheWrite } = reply.usage;
+  if (inputTokens + output + cacheRead + cacheWrite > 0)
+    options.onUsage?.({
+      contextWindow: model.contextWindow,
+      tokens: null,
+      percent: null,
+      ...(inputTokens > 0 ? { inputTokens } : {}),
+      ...(output > 0 ? { outputTokens: output } : {}),
+      ...(cacheRead + cacheWrite > 0 ? { cachedTokens: cacheRead } : {}),
+    });
+  if (reply.stopReason === 'length') throw new Error('模型达到输出上限，未返回完整结果');
   if (reply.stopReason !== 'stop') throw new Error('模型未返回完整结果');
   return reply.content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('');
 }

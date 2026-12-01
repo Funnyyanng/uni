@@ -9,6 +9,8 @@ import { checkWorkspaceSender } from '../ipc';
 import { projectDirectory } from '../workspace/api';
 import { workspacePathAffected } from '../../shared/workspace';
 import { getLearningState, queryLearningRecords, refreshLearningSources } from '../learning';
+import { compileCourseKnowledge } from '../learning/knowledge';
+import type { ContextUsageView } from '../../shared/session';
 import type { LearningPracticeCard } from '../../shared/learning';
 import { learningScopesCover } from '../../shared/learning-coverage';
 import { refreshTodos } from '../todo';
@@ -51,6 +53,7 @@ interface StoredJob extends ExecutionJob {
   response?: string;
 }
 let activeId: string | null = null;
+let activeController: AbortController | null = null;
 let stopping = false;
 let initialized = false;
 let callbacks: { onChange?: (state: JobState) => void; onTerminal?: (job: ExecutionJob) => void } =
@@ -181,6 +184,7 @@ export function shutdownJobs() {
       awaitingResume: true,
       finishedAt: Date.now(),
     });
+    activeController?.abort();
     if (job.sessionId) cancelRun(job.sessionId);
   }
   publish();
@@ -195,21 +199,33 @@ export function enqueueJob(raw: unknown): ExecutionJob {
   if (
     input.domain === 'learning' &&
     (!input.courseId ||
-      !['assignment', 'notes', 'review', 'study', 'practice'].includes(input.action))
+      !['assignment', 'notes', 'review', 'study', 'practice', 'knowledge'].includes(input.action))
   )
     throw new Error('学习任务缺少课程或操作');
   if (input.scope && input.scope.courseId !== input.courseId)
     throw new Error('所选范围必须属于当前课程');
   if (input.action === 'practice' && !input.scope) throw new Error('请先选择练习使用的文件及范围');
-  const identity = input.assignmentId
-    ? `assignment:${input.assignmentId}`
-    : input.objectKey ||
-      JSON.stringify([
-        input.domain === 'project' ? input.prompt : undefined,
-        input.targetId,
-        [...(input.sourceIds ?? [])].sort(),
-        [...(input.paths ?? [])].sort(),
-      ]);
+  if (input.domain === 'learning' && input.action === 'knowledge') {
+    if (
+      !input.sourceIds?.length ||
+      input.sourceIds.length > 50 ||
+      input.sourceIds.some((id) => !id)
+    )
+      throw new Error('请选择 1 至 50 份本课程资料');
+    input.sourceIds = [...new Set(input.sourceIds)].sort();
+  }
+  const identity =
+    input.domain === 'learning' && input.action === 'knowledge'
+      ? JSON.stringify(input.sourceIds)
+      : input.assignmentId
+        ? `assignment:${input.assignmentId}`
+        : input.objectKey ||
+          JSON.stringify([
+            input.domain === 'project' ? input.prompt : undefined,
+            input.targetId,
+            [...(input.sourceIds ?? [])].sort(),
+            [...(input.paths ?? [])].sort(),
+          ]);
   const key = JSON.stringify([
     input.projectId,
     input.domain,
@@ -248,7 +264,8 @@ export function enqueueJob(raw: unknown): ExecutionJob {
     files: [],
     usage: null,
     sourceVersions: [],
-    outputDirectory,
+    outputDirectory:
+      input.action === 'knowledge' && input.domain === 'learning' ? undefined : outputDirectory,
     createdAt: now,
     startedAt: null,
     finishedAt: null,
@@ -272,7 +289,10 @@ export function cancelJob(raw: unknown) {
     finishedAt: Date.now(),
     awaitingResume: false,
   });
-  if (activeId === id && job.sessionId) cancelRun(job.sessionId);
+  if (activeId === id) {
+    activeController?.abort();
+    if (job.sessionId) cancelRun(job.sessionId);
+  }
   return publish();
 }
 export function resumeJob(raw: unknown, answer?: unknown) {
@@ -328,6 +348,7 @@ async function drain() {
       publish();
     }
     activeId = null;
+    activeController = null;
     if (!stopping) void drain();
   }
 }
@@ -341,6 +362,49 @@ async function run(id: string) {
       (course) => course.id === job.courseId && course.projectId === job.projectId,
     );
     if (!initialCourse) throw new Error('课程尚未关联本地项目，请先同步课程资料');
+    if (job.action === 'knowledge') {
+      if (read(id).status !== 'running' || stopping) return;
+      const controller = new AbortController();
+      activeController = controller;
+      update(id, { courseName: initialCourse.name });
+      let usage = job.usage;
+      const { added, reused, published, failures, revisions } = await compileCourseKnowledge(
+        { courseId: initialCourse.id, sourceIds: job.input.sourceIds },
+        {
+          signal: controller.signal,
+          onStage: (stage, result) => update(id, { stage, result }),
+          onPublish: () =>
+            update(id, {
+              resultRefs: [
+                { kind: 'course-knowledge', courseId: initialCourse.id, title: '打开课程知识库' },
+              ],
+            }),
+          onUsage: (latest) => {
+            const sum = (key: 'inputTokens' | 'outputTokens' | 'cachedTokens') =>
+              latest[key] === undefined ? usage?.[key] : (usage?.[key] ?? 0) + latest[key];
+            usage = {
+              ...latest,
+              inputTokens: sum('inputTokens'),
+              outputTokens: sum('outputTokens'),
+              cachedTokens: sum('cachedTokens'),
+            } satisfies ContextUsageView;
+            update(id, { usage });
+          },
+        },
+      );
+      if (controller.signal.aborted || stopping) return;
+      finish(id, {
+        status: failures.length ? 'failed' : 'completed',
+        stage: failures.length ? '部分或全部资料待继续' : '课程知识库已更新',
+        result: `已发布 ${published} 份讲义，新增 ${added} 组，复用 ${reused} 组`,
+        error: failures.length ? failures.join('\n') : null,
+        sourceVersions: revisions,
+        resultRefs: published
+          ? [{ kind: 'course-knowledge', courseId: initialCourse.id, title: '打开课程知识库' }]
+          : job.resultRefs,
+      });
+      return;
+    }
     let course = initialCourse;
     for (const path of job.input.paths ?? [])
       if (!workspacePathAffected(path, course.directory)) throw new Error('所选文件不属于这门课');

@@ -8,6 +8,7 @@ const mock = vi.hoisted(() => ({
   fresh: vi.fn(),
   validateScope: vi.fn(),
   records: vi.fn(),
+  compile: vi.fn(),
   notes: [] as unknown[],
   listeners: new Set<(event: RunEvent) => void>(),
 }));
@@ -35,6 +36,7 @@ vi.mock('../learning', () => ({
     notes: mock.notes,
   }),
 }));
+vi.mock('../learning/knowledge', () => ({ compileCourseKnowledge: mock.compile }));
 vi.mock('../learning/scope', () => ({ validateLearningScope: mock.validateScope }));
 vi.mock('../canvas/local-sync', () => ({
   syncLocalCanvas: vi.fn(async () => ({ failed: [], conflicts: [] })),
@@ -387,12 +389,18 @@ it('deduplicates selected ranges, validates before a model call, and opens a per
   finish(result);
   await idle();
   expect(jobs.getJobState().jobs[0]?.status).toBe('completed');
-  expect(jobs.getJobState().jobs[0]?.resultRefs?.[0]?.groupId).toBe(first.id);
+  expect(
+    jobs.getJobState().jobs[0]?.resultRefs?.find((result) => result.kind === 'practice-group')
+      ?.groupId,
+  ).toBe(first.id);
   jobs.shutdownJobs();
   vi.resetModules();
   jobs = await import('./index');
   jobs.initializeJobs();
-  expect(jobs.getJobState().jobs[0]?.resultRefs?.[0]?.groupId).toBe(first.id);
+  expect(
+    jobs.getJobState().jobs[0]?.resultRefs?.find((result) => result.kind === 'practice-group')
+      ?.groupId,
+  ).toBe(first.id);
 });
 
 it('does not spend model calls on changed source versions and lets other work continue', async () => {
@@ -417,7 +425,10 @@ it('keeps partial practice groups reachable and retries under the same group ide
   jobs.enqueueJob(practiceInput);
   await idle();
   expect(jobs.getJobState().jobs[0]?.status).toBe('failed');
-  expect(jobs.getJobState().jobs[0]?.resultRefs?.[0]?.groupId).toBe(firstId);
+  expect(
+    jobs.getJobState().jobs[0]?.resultRefs?.find((result) => result.kind === 'practice-group')
+      ?.groupId,
+  ).toBe(firstId);
   mock.records.mockReturnValue(
     [1, 2].map((n) => ({
       id: String(n),
@@ -445,7 +456,10 @@ it('recovers practice results saved before a thrown model error and after restar
   const first = jobs.enqueueJob(practiceInput);
   await idle();
   expect(jobs.getJobState().jobs[0]?.status).toBe('failed');
-  expect(jobs.getJobState().jobs[0]?.resultRefs?.[0]?.groupId).toBe(first.id);
+  expect(
+    jobs.getJobState().jobs[0]?.resultRefs?.find((result) => result.kind === 'practice-group')
+      ?.groupId,
+  ).toBe(first.id);
   jobs.shutdownJobs();
   const row = JSON.parse(
     (db.prepare('SELECT data FROM execution_jobs WHERE id=?').get(first.id) as { data: string })
@@ -458,7 +472,10 @@ it('recovers practice results saved before a thrown model error and after restar
   jobs = await import('./index');
   jobs.initializeJobs();
   expect(jobs.getJobState().jobs[0]?.status).toBe('interrupted');
-  expect(jobs.getJobState().jobs[0]?.resultRefs?.[0]?.groupId).toBe(first.id);
+  expect(
+    jobs.getJobState().jobs[0]?.resultRefs?.find((result) => result.kind === 'practice-group')
+      ?.groupId,
+  ).toBe(first.id);
 });
 
 it('does not call out-of-scope questions complete just because the count is correct', async () => {
@@ -499,4 +516,75 @@ it('opens an updated note selected by scope even without a legacy targetId', asy
   await idle();
   expect(jobs.getJobState().jobs[0]?.status).toBe('completed');
   expect(jobs.getJobState().jobs[0]?.files[0]?.path).toBe(item.path);
+});
+
+it('runs course compilation in the persistent queue and preserves partial results on retry', async () => {
+  mock.compile
+    .mockImplementationOnce(async (_input, options) => {
+      options.onStage('核对第 1 / 2 组', '讲义.pdf');
+      options.onUsage({ contextWindow: 32_000, tokens: null, percent: null, inputTokens: 120 });
+      return {
+        added: 1,
+        reused: 0,
+        published: 1,
+        failures: ['第二份讲义缺少正文'],
+        revisions: [{ sourceId: 'a', version: 'hash' }],
+      };
+    })
+    .mockResolvedValueOnce({ added: 1, reused: 1, published: 2, failures: [], revisions: [] });
+  const task = jobs.enqueueJob({
+    domain: 'learning',
+    projectId,
+    courseId: 7,
+    action: 'knowledge',
+    title: '整理课程知识库',
+    sourceIds: ['b', 'a'],
+  });
+  const repeated = jobs.enqueueJob({
+    domain: 'learning',
+    projectId,
+    courseId: 7,
+    action: 'knowledge',
+    title: '整理课程知识库',
+    sourceIds: ['a', 'b', 'a'],
+  });
+  expect(repeated.id).toBe(task.id);
+  await idle();
+  expect(jobs.getJobState().jobs[0]).toMatchObject({
+    status: 'failed',
+    error: '第二份讲义缺少正文',
+    usage: { inputTokens: 120 },
+    resultRefs: [{ kind: 'course-knowledge', courseId: 7 }],
+  });
+  jobs.resumeJob(task.id);
+  await idle();
+  expect(jobs.getJobState().jobs[0]).toMatchObject({
+    status: 'completed',
+    result: expect.stringContaining('复用 1 组'),
+  });
+  expect(mock.compile).toHaveBeenCalledTimes(2);
+  expect(mock.ask).not.toHaveBeenCalled();
+});
+
+it('cancels the running course compilation without marking it completed', async () => {
+  let signal: AbortSignal | undefined;
+  mock.compile.mockImplementationOnce((_input, options) => {
+    signal = options.signal;
+    return new Promise((_, reject) => {
+      signal!.addEventListener('abort', () => reject(signal!.reason), { once: true });
+    });
+  });
+  const task = jobs.enqueueJob({
+    domain: 'learning',
+    projectId,
+    courseId: 7,
+    action: 'knowledge',
+    title: '整理课程知识库',
+    sourceIds: ['a'],
+  });
+  await vi.waitFor(() => expect(signal).toBeDefined());
+  jobs.cancelJob(task.id);
+  await idle();
+  expect(signal!.aborted).toBe(true);
+  expect(jobs.getJobState().jobs[0]?.status).toBe('stopped');
 });

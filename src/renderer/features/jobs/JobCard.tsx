@@ -127,12 +127,15 @@ export function JobCard({ job, compact = false }: { job: ExecutionJob; compact?:
         <div className="mt-3 flex flex-wrap gap-2">
           {job.resultRefs.map((result) => (
             <Button
-              key={result.groupId}
+              key={result.kind === 'practice-group' ? result.groupId : result.courseId}
               size="sm"
               variant="outline"
-              onClick={() =>
-                useNavigationStore.getState().openPracticeGroup(result.courseId, result.groupId)
-              }
+              onClick={() => {
+                const navigation = useNavigationStore.getState();
+                if (result.kind === 'practice-group')
+                  navigation.openPracticeGroup(result.courseId, result.groupId);
+                else navigation.openLearningScope(result.courseId, 'knowledge');
+              }}
             >
               {result.title}
             </Button>

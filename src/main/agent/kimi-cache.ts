@@ -1,5 +1,12 @@
 import type { Api, Model, SimpleStreamOptions } from '@earendil-works/pi-ai';
 
+export function isKimiCodingEndpoint(baseUrl: string): boolean {
+  const url = new URL(baseUrl);
+  return (
+    ['api.kimi.com', 'api.kimi.ai'].includes(url.hostname) && url.pathname.startsWith('/coding/')
+  );
+}
+
 export function kimiCacheOptions(
   model: Model<Api>,
   options: SimpleStreamOptions | undefined,
@@ -10,12 +17,7 @@ export function kimiCacheOptions(
     options.cacheRetention === 'none'
   )
     return options;
-  const url = new URL(model.baseUrl);
-  if (
-    !['api.kimi.com', 'api.kimi.ai'].includes(url.hostname) ||
-    !url.pathname.startsWith('/coding/')
-  )
-    return options;
+  if (!isKimiCodingEndpoint(model.baseUrl)) return options;
   return {
     ...options,
     onPayload: async (payload, requestModel) => ({

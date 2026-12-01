@@ -57,7 +57,12 @@ interface NavigationState {
   mailRequest: { messageId: number } | null;
   todoRequest: { id: string } | null;
   jobRequestId: string | null;
-  practiceRequest: { courseId: number; groupId: string; seq: number; tab?: '笔记' | '练习' } | null;
+  practiceRequest: {
+    courseId: number;
+    groupId: string;
+    seq: number;
+    tab?: '笔记' | '练习' | '知识库';
+  } | null;
   lifeRequestDate: string | null;
   /** 每次赋新对象，保证已在设置页时也能触发分区切换。 */
   settingsRequest: { section: SettingsSectionId } | null;
@@ -189,7 +194,7 @@ export const useNavigationStore = create<NavigationState>((set, get) => {
           courseId,
           groupId: '',
           seq: ++pulseSeq,
-          tab: action === 'notes' ? '笔记' : '练习',
+          tab: action === 'knowledge' ? '知识库' : action === 'notes' ? '笔记' : '练习',
         },
       });
       return true;

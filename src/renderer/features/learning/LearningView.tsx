@@ -74,6 +74,7 @@ export function LearningView() {
   const [reload, setReload] = useState(0);
   const [learningRefresh, setLearningRefresh] = useState(0);
   const [group, setGroup] = useState<{ courseId: number; groupId: string } | null>(null);
+  const [knowledgeRequest, setKnowledgeRequest] = useState<{ courseId: number; seq: number }>();
   const practiceRequest = useNavigationStore((value) => value.practiceRequest);
   const finishedJobs = useLearningJobs((value) =>
     value.jobs
@@ -91,7 +92,8 @@ export function LearningView() {
     setCourseId(practiceRequest.courseId);
     localStorage.setItem('learning:last-course', String(practiceRequest.courseId));
     setGroup(practiceRequest.groupId ? practiceRequest : null);
-    setTab(practiceRequest.tab ?? '练习');
+    if (practiceRequest.tab === '知识库') setKnowledgeRequest(practiceRequest);
+    else setTab(practiceRequest.tab ?? '练习');
     useNavigationStore.getState().consumePracticeRequest();
   }, [practiceRequest]);
 
@@ -216,7 +218,13 @@ export function LearningView() {
             </Button>
           </div>
         </header>
-        {course && <CourseKnowledge key={course.id} course={course} />}
+        {course && (
+          <CourseKnowledge
+            key={course.id}
+            course={course}
+            reveal={knowledgeRequest?.courseId === course.id ? knowledgeRequest.seq : undefined}
+          />
+        )}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
           <SegmentedControl
             className="min-w-60"

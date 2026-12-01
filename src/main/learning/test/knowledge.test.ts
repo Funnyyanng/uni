@@ -24,6 +24,7 @@ vi.mock('../../agent/pi', () => ({
 }));
 vi.mock('../../resources', () => ({}));
 vi.mock('../../canvas/local-bindings', () => ({
+  localCanvasSignature: (path: string) => path,
   localCanvasHash: async (path: string) => {
     const { readFile } = await import('node:fs/promises');
     return createHash('sha256')
@@ -97,15 +98,88 @@ it('finds course-only body matches, maps citation IDs, and rejects a stale docum
   ).rejects.toThrow('版本已变化');
 });
 
-it('only publishes reviewed concepts and reuses them on a repeat compilation', async () => {
+function lecture(units: number[], cited = units) {
+  return JSON.stringify({
+    title: '资本结构与税盾',
+    sections: {
+      overview: `引自 ${cited.map((unit) => `【${unit}】`).join('')}`,
+      concepts: '可抵扣利息带来税盾。',
+      formulas: '税盾是可抵扣利息与税率的乘积。',
+      workedExamples: '本组未提供',
+      questions: '本组未提供',
+    },
+    keyPoints: [],
+    units,
+  });
+}
+
+const input = { courseId: 1, sourceIds: ['file:1'] };
+const review = '{"approved":true,"issue":""}';
+
+it('searches original text without calling the model', async () => {
+  const result = await askCourse({ courseId: 1, question: '利息税盾', searchOnly: true });
+  expect(result.citations[0]?.unit).toBe(2);
+  expect(result.answer).toBe('');
+  expect(mocks.complete).not.toHaveBeenCalled();
+});
+
+it('rejects missing inline citations and resumes at the first incomplete group', async () => {
+  const source = ['资本结构', '债务融资', '公司所得税', '净利润', '利息税盾'].join('\n\n');
+  const hash = createHash('sha256').update(source).digest('hex');
+  await writeFile(path, source);
+  mocks.courses.mockReturnValue([
+    {
+      id: 1,
+      directory: folder,
+      projectId: 'project',
+      sources: [{ sourceId: 'file:1', revision: hash, localPath: path, title: '讲义.md' }],
+    },
+  ]);
   mocks.complete
-    .mockResolvedValueOnce(
-      '{"title":"税盾","explanation":"利息抵扣应纳税利润。","keyPoints":[],"units":[2]}',
-    )
-    .mockResolvedValueOnce('{"approved":true,"issue":""}');
-  const input = { courseId: 1, sourceIds: ['file:1'] };
-  expect(await compileCourseKnowledge(input)).toEqual({ added: 1, reused: 0, failures: [] });
-  expect((await listCourseConcepts(1))[0]?.citations[0]?.unit).toBe(2);
-  expect(await compileCourseKnowledge(input)).toEqual({ added: 0, reused: 1, failures: [] });
-  expect(mocks.complete).toHaveBeenCalledTimes(2);
+    .mockResolvedValueOnce(lecture([1, 2, 3, 4]))
+    .mockResolvedValueOnce(review)
+    .mockResolvedValueOnce(lecture([5], []))
+    .mockResolvedValueOnce(lecture([5], [99]));
+  expect(await compileCourseKnowledge(input)).toMatchObject({
+    added: 1,
+    reused: 0,
+    published: 0,
+    failures: [expect.stringContaining('未准确覆盖')],
+  });
+  expect(await listCourseConcepts(1)).toEqual([]);
+  mocks.complete.mockResolvedValueOnce(lecture([5])).mockResolvedValueOnce(review);
+  expect(await compileCourseKnowledge(input)).toMatchObject({
+    added: 1,
+    reused: 1,
+    published: 1,
+    failures: [],
+  });
+  expect(
+    (await listCourseConcepts(1)).flatMap(({ citations }) => citations.map(({ unit }) => unit)),
+  ).toEqual([1, 2, 3, 4, 5]);
+  expect(await compileCourseKnowledge(input)).toMatchObject({
+    added: 0,
+    reused: 2,
+    published: 1,
+    failures: [],
+  });
+  expect(mocks.complete).toHaveBeenCalledTimes(6);
+});
+
+it('resumes verification without asking the model to regenerate an already checked draft', async () => {
+  mocks.complete
+    .mockResolvedValueOnce(lecture([1, 2]))
+    .mockRejectedValueOnce(new Error('复核连接中断'));
+  expect(await compileCourseKnowledge(input)).toMatchObject({
+    published: 0,
+    failures: [expect.stringContaining('复核连接中断')],
+  });
+  expect(await listCourseConcepts(1)).toEqual([]);
+  mocks.complete.mockResolvedValueOnce(review);
+  expect(await compileCourseKnowledge(input)).toMatchObject({
+    added: 1,
+    published: 1,
+    failures: [],
+  });
+  expect(mocks.complete).toHaveBeenCalledTimes(3);
 });

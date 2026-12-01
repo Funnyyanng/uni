@@ -41,7 +41,10 @@ export interface ExecutionJob {
   question: string | null;
   requiresScopeConfirmation?: boolean;
   files: { path: string; title: string }[];
-  resultRefs?: { kind: 'practice-group'; courseId: number; groupId: string; title: string }[];
+  resultRefs?: (
+    | { kind: 'practice-group'; courseId: number; groupId: string; title: string }
+    | { kind: 'course-knowledge'; courseId: number; title: string }
+  )[];
   usage: ContextUsageView | null;
   sourceVersions: { sourceId: string; version: string }[];
   outputDirectory?: string;
