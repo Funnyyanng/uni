@@ -76,6 +76,7 @@ export function LearningView() {
   const [group, setGroup] = useState<{ courseId: number; groupId: string } | null>(null);
   const [knowledgeRequest, setKnowledgeRequest] = useState<{ courseId: number; seq: number }>();
   const practiceRequest = useNavigationStore((value) => value.practiceRequest);
+  const assignmentRequest = useNavigationStore((value) => value.assignmentRequest);
   const finishedJobs = useLearningJobs((value) =>
     value.jobs
       .filter((job) => job.finishedAt !== null)
@@ -96,6 +97,10 @@ export function LearningView() {
     else setTab(practiceRequest.tab ?? '练习');
     useNavigationStore.getState().consumePracticeRequest();
   }, [practiceRequest]);
+
+  useEffect(() => {
+    if (assignmentRequest) setTab('作业');
+  }, [assignmentRequest]);
 
   useEffect(() => {
     const api = window.dela?.learning;
@@ -335,7 +340,13 @@ export function LearningView() {
           collapseDetails
           courseId={tab === '作业' ? undefined : course?.id}
         />
-        {tab === '作业' && <CanvasAssignments state={state} reload={reload} />}
+        {tab === '作业' && (
+          <CanvasAssignments
+            state={state}
+            reload={reload}
+            request={assignmentRequest ?? undefined}
+          />
+        )}
         {!state && loading ? (
           <p className="py-16 text-center text-13 text-ink-3">正在读取课程与学习记录…</p>
         ) : !state && error ? (

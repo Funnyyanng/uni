@@ -344,7 +344,16 @@ export function TodayView() {
                       {item.source !== 'deadline' ? `—${time(item.endAt)}` : ''}
                     </span>
                   </div>
-                  <p className="mt-1 text-sm font-medium">{item.title}</p>
+                  {item.source === 'deadline' && item.todoId?.startsWith('canvas:') ? (
+                    <button
+                      className="mt-1 cursor-pointer text-left text-sm font-medium hover:underline"
+                      onClick={() => nav.openTodo(item.todoId!)}
+                    >
+                      {item.title}
+                    </button>
+                  ) : (
+                    <p className="mt-1 text-sm font-medium">{item.title}</p>
+                  )}
                   {item.location && <p className="mt-1 text-xs text-ink-3">{item.location}</p>}
                 </div>
               ))}

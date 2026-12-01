@@ -6,6 +6,8 @@ import { todoStatusLabels } from '../../../shared/todo';
 import { Button } from '../../components/ui/button';
 import { useNavigationStore } from '../../navigation/view';
 import { errorText } from '../../workspace/store';
+import { TodoDetail } from '../todo/TodoDetail';
+import { TodoSheet } from '../todo/TodoSheet';
 import { startLearning } from './start-learning';
 
 function dateLabel(value: string | null | undefined) {
@@ -15,11 +17,14 @@ function dateLabel(value: string | null | undefined) {
 export function CanvasAssignments({
   state,
   reload,
+  request,
 }: {
   state: LearningState | null;
   reload: number;
+  request?: { id: string };
 }) {
   const [todos, setTodos] = useState<TodoState | null>(null);
+  const [now, setNow] = useState(Date.now);
   const [refreshing, setRefreshing] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -42,6 +47,7 @@ export function CanvasAssignments({
     const accept = (next: TodoState) => {
       if (!active) return;
       setTodos(next);
+      setNow(Date.now());
       setSelected((ids) =>
         ids.filter((id) =>
           next.items.some(
@@ -81,6 +87,12 @@ export function CanvasAssignments({
   );
   const courseFor = (item: TodoItem) =>
     state?.courses.find((course) => course.id === item.courseId);
+  const taskFor = (item: TodoItem) =>
+    state?.tasks.find(
+      (task) =>
+        task.courseId === item.courseId &&
+        task.assignmentSourceId === `assignment:${item.assignmentId}`,
+    );
   const courseFresh = (item: TodoItem) => {
     const coverage = todos?.canvasCourses?.find((course) => course.id === item.courseId);
     return Boolean(
@@ -107,11 +119,7 @@ export function CanvasAssignments({
       const source = course.sources.find(
         (source) => source.sourceId === `assignment:${item.assignmentId}`,
       );
-      const task = state?.tasks.find(
-        (task) =>
-          task.courseId === course.id &&
-          task.assignmentSourceId === `assignment:${item.assignmentId}`,
-      );
+      const task = taskFor(item);
       void startLearning(course, action, task, {
         sources: source ? [source] : [],
         assignment: item,
@@ -125,12 +133,23 @@ export function CanvasAssignments({
     setSelected((ids) => ids.filter((id) => !items.some((item) => item.id === id)));
   };
 
-  const openCanvas = (item: TodoItem) => {
-    if (item.url)
-      void window.dela?.canvas
-        .openLink(item.url)
-        .catch((reason) => setActionError(errorText(reason)));
+  const openLink = (url: string) => {
+    void window.dela?.canvas.openLink(url).catch((reason) => setActionError(errorText(reason)));
   };
+  const openCanvas = (item: TodoItem) => {
+    if (item.url) openLink(item.url);
+  };
+  const focused = request ? canvasItems.find((item) => item.id === request.id) : undefined;
+  const focusedCourse = focused && courseFor(focused);
+  const focusedTask = focused && taskFor(focused);
+  const canRunFocused = Boolean(
+    focused &&
+    focusedCourse &&
+    courseFresh(focused) &&
+    !running.includes(focused.id) &&
+    ['pending', 'resubmit'].includes(focused.status),
+  );
+  const close = () => useNavigationStore.getState().closeAssignment();
 
   return (
     <section aria-label="选择作业" className="space-y-4 rounded-card border border-line p-4">
@@ -216,11 +235,7 @@ export function CanvasAssignments({
           <ul className="divide-y divide-line">
             {pending.map((item) => {
               const course = courseFor(item);
-              const task = state?.tasks.find(
-                (task) =>
-                  task.courseId === item.courseId &&
-                  task.assignmentSourceId === `assignment:${item.assignmentId}`,
-              );
+              const task = taskFor(item);
               const fresh = courseFresh(item);
               const busy = running.includes(item.id);
               return (
@@ -240,7 +255,14 @@ export function CanvasAssignments({
                     }
                   />
                   <div className="min-w-0 flex-1 space-y-1">
-                    <h3 className="break-words text-13 font-medium">{item.title}</h3>
+                    <h3 className="break-words text-13 font-medium">
+                      <button
+                        className="cursor-pointer text-left hover:underline"
+                        onClick={() => useNavigationStore.getState().openTodo(item.id)}
+                      >
+                        {item.title}
+                      </button>
+                    </h3>
                     <p className="text-xs text-ink-3">
                       {item.courseName} {item.courseTerm ? `· ${item.courseTerm}` : ''}
                     </p>
@@ -345,6 +367,104 @@ export function CanvasAssignments({
           </ul>
         </details>
       )}
+      {request &&
+        (focused ? (
+          <TodoDetail
+            key={focused.id}
+            item={focused}
+            now={now}
+            onClose={close}
+            onOpenLink={openLink}
+            statusNote={
+              !courseFresh(focused)
+                ? '正在使用上次的 Canvas 记录，核对后才能启动作业处理。'
+                : undefined
+            }
+            extra={
+              <div className="mt-4 space-y-2 text-13">
+                <p className="font-medium">本地作业</p>
+                <p className="text-xs text-ink-3">
+                  {focusedTask?.status === 'checked'
+                    ? '已有复核记录'
+                    : focusedTask
+                      ? '已有作业进度'
+                      : '暂无本地作业成果'}
+                </p>
+                {!focusedCourse && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => useNavigationStore.getState().openProject('')}
+                  >
+                    关联课程资料
+                  </Button>
+                )}
+                {focusedCourse &&
+                  focusedTask?.deliverables.map((output) => (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      key={output.id}
+                      title={output.path}
+                      onClick={() => {
+                        const nav = useNavigationStore.getState();
+                        if (nav.openProject(focusedCourse.projectId))
+                          nav.openDocument(output.path, { keep: true });
+                      }}
+                    >
+                      {output.path.split(/[\\/]/).at(-1) || output.description}
+                    </Button>
+                  ))}
+                {actionError && (
+                  <p role="alert" className="text-xs text-red">
+                    {actionError}
+                  </p>
+                )}
+              </div>
+            }
+            actions={
+              focused &&
+              ['pending', 'resubmit'].includes(focused.status) && (
+                <>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!canRunFocused}
+                    onClick={() => start([focused], 'assignment')}
+                  >
+                    完成作业
+                  </Button>
+                  {focusedTask && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={!canRunFocused}
+                      onClick={() => start([focused], 'review')}
+                    >
+                      检查答案
+                    </Button>
+                  )}
+                </>
+              )
+            }
+          />
+        ) : (
+          <TodoSheet label="待办详情" title="Canvas 作业" onClose={close}>
+            <p role="status" className="mt-3 text-13 text-ink-3">
+              {refreshing ? '正在查找作业…' : '当前 Canvas 清单中找不到这项作业。'}
+            </p>
+            {!refreshing && (
+              <Button
+                className="mt-3 self-end"
+                size="sm"
+                variant="outline"
+                onClick={() => setRevision((value) => value + 1)}
+              >
+                重新核对
+              </Button>
+            )}
+          </TodoSheet>
+        ))}
     </section>
   );
 }

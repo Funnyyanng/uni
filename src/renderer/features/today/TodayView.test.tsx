@@ -59,6 +59,7 @@ beforeEach(async () => {
     items: [
       {
         id: 'ddl',
+        todoId: 'canvas:1',
         source: 'deadline',
         title: '课程作业截止',
         startAt: '2026-10-30T15:59:00Z',
@@ -173,4 +174,18 @@ it('shows a completed practice group in recent results without requiring an extr
   await act(async () => root.render(<TodayView />));
   expect(host.querySelectorAll('[data-job="practice"]')).toHaveLength(1);
   expect(host.textContent).toContain('密码学仿射密码练习');
+});
+
+it('opens the specific Canvas assignment from the priority list and its schedule deadline', async () => {
+  const priority = [...host.querySelectorAll('button')].find(
+    (item) => item.textContent?.startsWith('课程作业') && item.textContent !== '课程作业截止',
+  )!;
+  const event = [...host.querySelectorAll('button')].find(
+    (item) => item.textContent === '课程作业截止',
+  )!;
+  await act(async () => {
+    priority.click();
+    event.click();
+  });
+  expect(mocks.openTodo.mock.calls).toEqual([['canvas:1'], ['canvas:1']]);
 });

@@ -54,6 +54,28 @@ describe('导航历史', () => {
     expect(useNavigationStore.getState()).toMatchObject({ view: 'mail', projectId: 'p1' });
   });
 
+  it('opens Canvas tasks in learning and keeps the exact assignment through back and forward', () => {
+    seed('home', null);
+    const nav = useNavigationStore.getState();
+    expect(nav.openTodo('canvas:owner:9:31')).toBe(true);
+    expect(useNavigationStore.getState()).toMatchObject({
+      view: 'learning',
+      assignmentRequest: { id: 'canvas:owner:9:31' },
+    });
+    nav.goBack();
+    expect(useNavigationStore.getState()).toMatchObject({ view: 'home', assignmentRequest: null });
+    nav.goForward();
+    expect(useNavigationStore.getState()).toMatchObject({
+      view: 'learning',
+      assignmentRequest: { id: 'canvas:owner:9:31' },
+    });
+    nav.openTodo('personal:book');
+    expect(useNavigationStore.getState()).toMatchObject({
+      view: 'todo',
+      todoRequest: { id: 'personal:book' },
+    });
+  });
+
   it('当前项目已删除时换池不记历史', () => {
     seed('workbench', 'p1');
     useWorkspaceStore.setState({ workspace: { ...workspace, entries: [] }, loaded: true });

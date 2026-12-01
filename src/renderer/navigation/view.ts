@@ -56,6 +56,7 @@ interface NavigationState {
   forwardStack: NavigationRoute[];
   mailRequest: { messageId: number } | null;
   todoRequest: { id: string } | null;
+  assignmentRequest: { id: string } | null;
   jobRequestId: string | null;
   practiceRequest: {
     courseId: number;
@@ -92,6 +93,7 @@ interface NavigationState {
   openTerminal(projectId: string): boolean;
   openMail(messageId: number): boolean;
   openTodo(id: string): boolean;
+  closeAssignment(): void;
   openJob(id: string): boolean;
   openPracticeGroup(courseId: number, groupId: string): boolean;
   openLearningScope(courseId: number, action: string): boolean;
@@ -110,12 +112,19 @@ interface NavigationState {
 interface NavigationRoute {
   view: AppView;
   projectId: string | null;
+  assignmentId?: string;
 }
 
 let pulseSeq = 0;
 
 function routeOf(state: NavigationState): NavigationRoute {
-  return { view: state.view, projectId: state.projectId };
+  return {
+    view: state.view,
+    projectId: state.projectId,
+    ...(state.view === 'learning' && state.assignmentRequest
+      ? { assignmentId: state.assignmentRequest.id }
+      : {}),
+  };
 }
 
 /** 记住当前项目：设置页「重置当前项目布局」读取此键。 */
@@ -161,6 +170,7 @@ export const useNavigationStore = create<NavigationState>((set, get) => {
     forwardStack: [],
     mailRequest: null,
     todoRequest: null,
+    assignmentRequest: null,
     jobRequestId: null,
     practiceRequest: null,
     lifeRequestDate: null,
@@ -183,13 +193,14 @@ export const useNavigationStore = create<NavigationState>((set, get) => {
     },
     openPracticeGroup: (courseId, groupId) => {
       if (!get().navigate('learning')) return false;
-      set({ practiceRequest: { courseId, groupId, seq: ++pulseSeq } });
+      set({ assignmentRequest: null, practiceRequest: { courseId, groupId, seq: ++pulseSeq } });
       return true;
     },
     consumePracticeRequest: () => set({ practiceRequest: null }),
     openLearningScope: (courseId, action) => {
       if (!get().navigate('learning')) return false;
       set({
+        assignmentRequest: null,
         practiceRequest: {
           courseId,
           groupId: '',
@@ -211,6 +222,7 @@ export const useNavigationStore = create<NavigationState>((set, get) => {
         forwardStack: [],
         mailRequest: null,
         todoRequest: null,
+        assignmentRequest: null,
         settingsRequest: null,
         reveal: null,
         generalChat: null,
@@ -230,6 +242,7 @@ export const useNavigationStore = create<NavigationState>((set, get) => {
         forwardStack: [routeOf(state), ...state.forwardStack],
         mailRequest: null,
         todoRequest: null,
+        assignmentRequest: prev.assignmentId ? { id: prev.assignmentId } : null,
         settingsRequest: null,
         reveal: null,
         generalChat: null,
@@ -249,6 +262,7 @@ export const useNavigationStore = create<NavigationState>((set, get) => {
         forwardStack: state.forwardStack.slice(1),
         mailRequest: null,
         todoRequest: null,
+        assignmentRequest: next.assignmentId ? { id: next.assignmentId } : null,
         settingsRequest: null,
         reveal: null,
         generalChat: null,
@@ -341,7 +355,13 @@ export const useNavigationStore = create<NavigationState>((set, get) => {
       return true;
     },
 
+    closeAssignment: () => set({ assignmentRequest: null }),
     openTodo: (id) => {
+      if (id.startsWith('canvas:')) {
+        if (!get().navigate('learning')) return false;
+        set({ assignmentRequest: { id }, practiceRequest: null });
+        return true;
+      }
       if (!get().navigate('todo')) return false;
       set({ todoRequest: { id } });
       return true;

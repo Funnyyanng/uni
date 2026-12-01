@@ -117,6 +117,21 @@ it('refreshes all courses and lists only confirmed pending or resubmission items
   expect(startLearning).not.toHaveBeenCalled();
 });
 
+it('shows the requested assignment even after Canvas reports submission, without offering to run it', async () => {
+  await act(async () =>
+    root.render(<CanvasAssignments state={state} reload={0} request={{ id: 'todo-2' }} />),
+  );
+  const details = () => host.querySelector('[role="dialog"]')!;
+  expect(details().querySelector('h2')?.textContent).toBe('作业2');
+  expect(details().textContent).toContain('未完成');
+  expect(details().textContent).toContain('完成作业');
+  await act(async () => update(snapshot([item(1, 1), item(2, 2, 'submitted')])));
+  expect(details().querySelector('h2')?.textContent).toBe('作业2');
+  expect(details().textContent).toContain('已提交');
+  expect(details().textContent).not.toContain('完成作业');
+  expect(startLearning).not.toHaveBeenCalled();
+});
+
 it('passes exact Canvas identity and requirements even when no local assignment source exists', async () => {
   await act(async () => root.render(<CanvasAssignments state={state} reload={0} />));
   await act(async () => button('完成作业：作业2').click());

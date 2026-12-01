@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   BookOpen,
   CalendarCheck,
@@ -73,13 +73,19 @@ export function TodoDetail({
   onEdit,
   onDelete,
   onOpenLink,
+  statusNote,
+  extra,
+  actions,
 }: {
   item: TodoItem;
   now: number;
   onClose: () => void;
-  onEdit: () => void;
-  onDelete: () => void;
+  onEdit?: () => void;
+  onDelete?: () => void;
   onOpenLink: (url: string) => void;
+  statusNote?: string;
+  extra?: ReactNode;
+  actions?: ReactNode;
 }) {
   const personal = item.source === 'personal';
   const done = todoCompleted(item.status);
@@ -110,6 +116,11 @@ export function TodoDetail({
           </p>
         )}
       </div>
+      {statusNote && (
+        <p className="mt-2 text-xs text-orange" role="status">
+          {statusNote}
+        </p>
+      )}
       {personal ? (
         item.notes && (
           <div className="mt-3 min-h-0 flex-1 overflow-y-auto whitespace-pre-wrap break-words border-t pt-3 text-13 [scrollbar-width:none]">
@@ -118,11 +129,17 @@ export function TodoDetail({
         )
       ) : (
         <div className="mt-3 min-h-0 flex-1 overflow-y-auto border-t pt-3 [scrollbar-width:none]">
-          <CanvasHtml html={item.description ?? ''} onLink={onOpenLink} />
+          {item.description ? (
+            <CanvasHtml html={item.description} onLink={onOpenLink} />
+          ) : (
+            <p className="text-xs text-ink-3">本地没有作业描述，请打开 Canvas 查看完整要求。</p>
+          )}
+          {extra}
         </div>
       )}
-      {(personal || item.url) && (
-        <div className="mt-auto flex items-center justify-end gap-2 pt-4">
+      {(personal || item.url || actions) && (
+        <div className="mt-auto flex flex-wrap items-center justify-end gap-2 pt-4">
+          {actions}
           {personal ? (
             <>
               <Button variant="ghost" onClick={onDelete}>
