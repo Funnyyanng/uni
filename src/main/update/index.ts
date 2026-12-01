@@ -6,7 +6,7 @@ import { savedPendingInstall, setPendingInstall } from '../settings/prefs';
 import { failureEvent, initialUpdateState, reduceUpdate, type UpdateEvent } from './state';
 import type { UpdateReason, UpdateSnapshot, UpdateStep } from '../../shared/update';
 
-const DOWNLOAD_PAGE_URL = 'https://github.com/Funnyyanng/Dela/releases';
+const DOWNLOAD_PAGE_URL = 'https://github.com/Funnyyanng/uni/releases';
 export const BACKGROUND_CHECK_INTERVAL = 2 * 60 * 60 * 1000;
 export const BACKGROUND_CHECK_DELAY = 30_000;
 export const PENDING_INSTALL_DELAY = 5_000;

@@ -49,7 +49,7 @@ npmRebuild: false
 publish:
   provider: github
   owner: Funnyyanng
-  repo: Dela
+  repo: uni
 win:
   extraResources:
     - from: vendor/openssh
