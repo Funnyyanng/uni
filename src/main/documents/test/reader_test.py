@@ -254,6 +254,17 @@ class ReaderTests(unittest.TestCase):
         self.assertIn("Chapter 1", outline["units"][0]["titleCandidate"])
         self.assertFalse((self.output / "content.md").exists())
 
+    def test_search_index_flags_missing_text_and_vector_content_without_rendering(self):
+        self.source.write_bytes(pdf_fixture().replace(
+            b"(Chapter 3 unique material) Tj ET",
+            b"(Chapter 3) Tj ET 0 0 m 1 1 l S ",
+        ))
+        indexed = self.run_reader(None, "--search-text")
+        self.assertEqual(indexed["pageCount"], 8)
+        self.assertEqual(indexed["missingPages"], [8])
+        self.assertEqual(indexed["visualPages"], [3, 8])
+        self.assertEqual(indexed["images"], [])
+
     def test_scanned_pdf_keeps_visual_fallback_despite_page_headings(self):
         from PIL import Image
 
@@ -264,6 +275,43 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual(result["pageIndex"][0]["characters"], 0)
         self.assertEqual([image["page"] for image in result["images"]], [1])
         self.assertTrue(Path(result["images"][0]["path"]).exists())
+
+    def test_pptx_visual_batches_share_a_checked_conversion_for_the_same_source(self):
+        import pypdfium2
+
+        source = self.pptx()
+        two_pages = self.root / "rendered.pdf"
+        with pypdfium2.PdfDocument(self.source) as original, pypdfium2.PdfDocument.new() as pdf:
+            pdf.import_pages(original, pages=[0, 1])
+            pdf.save(two_pages)
+        run = subprocess.run
+
+        def office_or_render(command, **options):
+            if command[0] == "fixture-soffice":
+                self.assertIn('"ExportHiddenSlides"', command[4])
+                shutil.copyfile(two_pages, Path(command[6]) / "slides.pdf")
+                return subprocess.CompletedProcess(command, 0)
+            return run(command, **options)
+
+        with patch.object(reader.shutil, "which", return_value="fixture-soffice"), patch.object(
+            reader.subprocess, "run", side_effect=office_or_render
+        ) as processes:
+            first = self.run_reader(source, "--render-only", "--pages", "1")
+            second = self.run_reader(source, "--render-only", "--pages", "2")
+        self.assertEqual([entry["page"] for entry in first["images"]], [1])
+        self.assertEqual([entry["page"] for entry in second["images"]], [2])
+        self.assertEqual(sum(call.args[0][0] == "fixture-soffice" for call in processes.call_args_list), 1)
+
+    def test_pptx_visual_render_does_not_open_embedded_objects(self):
+        source = self.pptx()
+        with ZipFile(source, "a") as archive:
+            archive.writestr("ppt/embeddings/object.bin", b"active data fixture")
+        with patch.object(reader.shutil, "which", return_value="fixture-soffice"), patch.object(
+            reader.subprocess, "run"
+        ) as launch:
+            with self.assertRaisesRegex(ValueError, "嵌入对象"):
+                self.run_reader(source, "--render-only", "--pages", "1")
+        launch.assert_not_called()
 
     def test_pptx_outline_and_selected_slides_preserve_notes_table_and_image(self):
         source = self.pptx()

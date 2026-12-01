@@ -2,7 +2,7 @@
 import { app } from 'electron';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import type { AgentSession, PackageSource, ToolDefinition } from '@earendil-works/pi-coding-agent';
-import type { Model } from '@earendil-works/pi-ai';
+import type { ImageContent, Model } from '@earendil-works/pi-ai';
 import type { StoredLlmProvider } from '../credentials';
 import {
   llmModelSettings,
@@ -284,9 +284,12 @@ export async function completeCourseText(
     onUsage?: (usage: ContextUsageView) => void;
     maxTokens?: number;
     boundedReasoning?: boolean;
+    image?: Omit<ImageContent, 'type'>;
   } = {},
 ) {
   const { completeSimple } = await import('@earendil-works/pi-ai/compat');
+  if (options.image && llmModelSettings(provider).vision === false)
+    throw new Error('当前模型在设置中标记为仅支持文字');
   const { model, thinking } = await resolveModel(provider);
   const kimiLowEffort =
     options.boundedReasoning &&
@@ -296,7 +299,18 @@ export async function completeCourseText(
     model,
     {
       systemPrompt: instructions,
-      messages: [{ role: 'user', content: input, timestamp: Date.now() }],
+      messages: [
+        {
+          role: 'user',
+          content: options.image
+            ? [
+                { type: 'text', text: input },
+                { type: 'image', ...options.image },
+              ]
+            : input,
+          timestamp: Date.now(),
+        },
+      ],
     },
     {
       apiKey: provider.apiKey,
@@ -322,6 +336,10 @@ export async function completeCourseText(
       ...(cacheRead + cacheWrite > 0 ? { cachedTokens: cacheRead } : {}),
     });
   if (reply.stopReason === 'length') throw new Error('模型达到输出上限，未返回完整结果');
-  if (reply.stopReason !== 'stop') throw new Error('模型未返回完整结果');
+  if (reply.stopReason !== 'stop') {
+    if (options.image && /image|vision|multimodal/i.test(reply.errorMessage ?? ''))
+      throw new Error('模型接口未接受页图，请检查当前模型的视觉能力');
+    throw new Error('模型未返回完整结果');
+  }
   return reply.content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('');
 }

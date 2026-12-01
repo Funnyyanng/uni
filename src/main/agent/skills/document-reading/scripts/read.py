@@ -15,6 +15,7 @@ from pathlib import Path
 import posixpath
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -219,7 +220,12 @@ def structured_units(source, kind):
                             notes_path = posixpath.normpath(posixpath.join(posixpath.dirname(path), target)) if not target.startswith("/") else target.lstrip("/")
                             notes = ET.fromstring(archive.read(notes_path))
                             lines.extend(node.text or "" for node in notes.iter(f"{A}t"))
-                units.append({"number": number, "text": "\n".join(lines), "title": title or next((line for line in lines if line.strip()), ""), "locator": {"slide": number}})
+                drawable = any(
+                    node.tag in {f"{P}pic", f"{P}graphicFrame", f"{P}cxnSp", f"{P}grpSp"}
+                    or node.tag.endswith("}oMath")
+                    for node in slide.iter()
+                )
+                units.append({"number": number, "text": "\n".join(lines), "title": title or next((line for line in lines if line.strip()), ""), "locator": {"slide": number}, "requiresVisual": drawable})
             return units
     if kind == "docx":
         with ZipFile(source) as archive:
@@ -418,6 +424,55 @@ def pdf_pages(value, count):
     return sorted(pages)
 
 
+def render_pptx(source, output, selection):
+    with source.open("rb") as stream:
+        revision = hashlib.file_digest(stream, "sha256").hexdigest()
+    pdf = output / f"slides-{revision}.pdf"
+    if not pdf.is_file():
+        office = shutil.which("soffice")
+        if not office:
+            mac_office = Path("/Applications/LibreOffice.app/Contents/MacOS/soffice")
+            if mac_office.is_file():
+                office = str(mac_office)
+        if not office:
+            raise ValueError("PPTX 转页图需要 LibreOffice；也可以使用包含全部幻灯片的 PDF。")
+        with ZipFile(source) as archive:
+            for name in archive.namelist():
+                if "/embeddings/" in name.lower() or "vbaproject" in name.lower() or "/activex/" in name.lower():
+                    raise ValueError("PPTX 含嵌入对象、宏或活动组件；请先导出包含全部幻灯片的 PDF。")
+                if name.endswith(".rels") and any(
+                    link.get("TargetMode") == "External" and not (link.get("Type") or "").endswith("/hyperlink")
+                    for link in ET.fromstring(archive.read(name))
+                ):
+                    raise ValueError("PPTX 含外部资源；请先安全导出包含全部幻灯片的 PDF。")
+        expected = len(structured_units(source, "pptx"))
+        with tempfile.TemporaryDirectory(prefix="pptx-render-", dir=output) as directory:
+            root = Path(directory)
+            staged = root / "slides.pptx"
+            shutil.copyfile(source, staged)
+            result = subprocess.run(
+                [office, f"-env:UserInstallation={(root / 'profile').as_uri()}", "--headless",
+                 "--convert-to", 'pdf:impress_pdf_Export:{"ExportHiddenSlides":{"type":"boolean","value":"true"}}',
+                 "--outdir", str(root), str(staged)],
+                capture_output=True, timeout=60, check=False,
+            )
+            converted = root / "slides.pdf"
+            if result.returncode or not converted.is_file():
+                raise ValueError("LibreOffice 无法渲染这份 PPTX；请检查源文件或改用 PDF。")
+            import pypdfium2
+            with pypdfium2.PdfDocument(converted) as document:
+                if len(document) != expected:
+                    raise ValueError("渲染页数与 PPTX 幻灯片数量不一致。")
+            converted.replace(pdf)
+    rendered = subprocess.run(
+        [sys.executable, __file__, str(pdf), "--output", str(output), "--render-only", "--pages", selection],
+        capture_output=True, timeout=45, check=False,
+    )
+    if rendered.returncode:
+        raise ValueError("无法生成所选幻灯片的页图。")
+    return json.loads(rendered.stdout)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path)
@@ -442,13 +497,17 @@ def main():
         cache.finish(cached)
         return
     kind = document_kind(source)
+    if args.render_only and kind == "pptx":
+        cache.finish(render_pptx(source, output, args.pages))
+        return
     if args.search_text:
         if kind != "pdf" or args.outline or args.render_only or args.pages or args.text_pages or args.sections:
             parser.error("--search-text requires a PDF and is exclusive")
         import pypdfium2
+        from pypdfium2 import raw
 
         with pypdfium2.PdfDocument(source) as pdf:
-            chunks, missing, page_index = [], [], []
+            chunks, missing, visual, page_index = [], [], [], []
             line = 1
             for index in range(len(pdf)):
                 page = pdf[index]
@@ -458,6 +517,13 @@ def main():
                         body = text_page.get_text_bounded().replace("\r\n", "\n").replace("\r", "\n").strip()
                     finally:
                         text_page.close()
+                    if (
+                        not body
+                        or any("\ue000" <= char <= "\uf8ff" or char == "\ufffd" for char in body)
+                        or raw.FPDFPage_GetAnnotCount(page.raw) > 0
+                        or any(obj.type != raw.FPDF_PAGEOBJ_TEXT for obj in page.get_objects())
+                    ):
+                        visual.append(index + 1)
                 finally:
                     page.close()
                 if not body:
@@ -470,7 +536,7 @@ def main():
         content = output / "content.md"
         content.write_text("".join(chunks), encoding="utf-8")
         cache.finish({"status": "extracted", "content": str(content), "images": [], "warnings": [],
-                      "pageCount": len(chunks), "missingPages": missing, "pageIndex": page_index})
+                      "pageCount": len(chunks), "missingPages": missing, "visualPages": visual, "pageIndex": page_index})
         return
     if args.outline:
         cache.finish(write_outline(source, output, kind))
@@ -549,7 +615,7 @@ def main():
             remaining = rendered[6:]
             for number in rendered[:6]:
                 page = pdf[number - 1]
-                bitmap = page.render(scale=2)
+                bitmap = page.render(scale=min(2.5, 2200 / max(page.get_size())) if args.render_only else 2)
                 try:
                     path = output / f"page-{number}.png"
                     bitmap.to_pil().save(path)
@@ -582,6 +648,16 @@ def main():
         body = output / ("content-selected.md" if args.text_pages or args.sections else "content.md")
         body.write_text(text, encoding="utf-8")
     result = {"status": status, "content": str(body) if body else None, "characters": len(text), "images": images, "warnings": warnings}
+    if kind == "pptx" and not args.text_pages:
+        slide_units = structured_units(source, kind)
+        result.update({
+            "pageCount": len(slide_units),
+            "missingPages": [unit["number"] for unit in slide_units if not unit["text"].strip()],
+            "visualPages": [
+                unit["number"] for unit in slide_units
+                if unit["requiresVisual"] or not unit["text"].strip()
+            ],
+        })
     if is_pdf:
         result.update({"pageCount": page_count, "pageIndex": page_index})
     elif units is not None:

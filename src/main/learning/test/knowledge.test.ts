@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   complete: vi.fn(),
   provider: vi.fn(),
   database: vi.fn(),
+  document: vi.fn(),
 }));
 vi.mock('../../database', () => ({ getDatabase: mocks.database }));
 vi.mock('../index', () => ({
@@ -22,7 +23,11 @@ vi.mock('../../agent/pi', () => ({
   completeCourseText: mocks.complete,
   courseModelIdentity: () => 'mock',
 }));
-vi.mock('../../resources', () => ({}));
+vi.mock('../../resources', () => ({
+  prepareDocumentResource: mocks.document,
+  releaseDocumentResource: vi.fn(),
+}));
+vi.mock('../../agent/skills', () => ({ ensureBuiltinSkills: vi.fn() }));
 vi.mock('../../canvas/local-bindings', () => ({
   localCanvasSignature: (path: string) => path,
   localCanvasHash: async (path: string) => {
@@ -182,4 +187,102 @@ it('resumes verification without asking the model to regenerate an already check
     failures: [],
   });
   expect(mocks.complete).toHaveBeenCalledTimes(3);
+});
+
+it('keeps native text separate and renders only the pages needing vision, with cached targeted rechecks', async () => {
+  const script = join(folder, 'fake-reader.cjs');
+  const inputPath = join(folder, 'lecture.pdf');
+  const output = join(folder, 'extracted');
+  await writeFile(inputPath, body);
+  await writeFile(
+    script,
+    `
+    const { mkdirSync, writeFileSync } = require('node:fs');
+    const { join } = require('node:path');
+    const output = process.argv[process.argv.indexOf('--output') + 1];
+    mkdirSync(output, { recursive: true });
+    if (process.argv.includes('--render-only')) {
+      if (process.argv.at(-1) !== '2,3') throw new Error('Should render only pages 2 and 3');
+      for (const page of [2, 3]) writeFileSync(join(output, 'page-' + page + '.png'), 'page image');
+      console.log(JSON.stringify({ status: 'rendered' }));
+    } else {
+      writeFileSync(join(output, 'content.md'), '纯文字原文\\n图表标题\\n');
+      console.log(JSON.stringify({
+        status: 'extracted', visualPages: [2, 3], missingPages: [3],
+        pageIndex: [1, 2, 3].map(page => ({ page, startLine: page, endLine: page })),
+      }));
+    }
+  `,
+  );
+  mocks.document.mockResolvedValue({
+    jobId: 'test',
+    python: process.execPath,
+    script,
+    input: inputPath,
+    output,
+  });
+  mocks.courses.mockReturnValue([
+    {
+      id: 1,
+      directory: folder,
+      projectId: 'project',
+      sources: [{ sourceId: 'file:1', revision, localPath: inputPath, title: '讲义.pdf' }],
+    },
+  ]);
+  const transcribe = (page: number, text: string, conflicts: string[] = []) =>
+    JSON.stringify({ page, status: 'readable', text, uncertainties: [], conflicts });
+  mocks.complete
+    .mockResolvedValueOnce(transcribe(2, '图表读数存疑', ['图中 4 与文字层 9 不同']))
+    .mockResolvedValueOnce(transcribe(2, '图表读数为 4'))
+    .mockResolvedValueOnce(transcribe(3, '扫描页正文'))
+    .mockResolvedValueOnce(lecture([1, 2, 3]))
+    .mockResolvedValueOnce(review);
+  const sourceOnly = await askCourse({ courseId: 1, question: '纯文字原文', searchOnly: true });
+  expect(sourceOnly.citations[0]).toMatchObject({ unit: 1, excerpt: '纯文字原文' });
+  expect(mocks.complete).not.toHaveBeenCalled();
+  expect(await compileCourseKnowledge(input)).toMatchObject({
+    published: 0,
+    failures: [expect.stringContaining('请选择图文补读')],
+  });
+
+  expect(await compileCourseKnowledge({ ...input, visual: true })).toMatchObject({
+    published: 1,
+    failures: [],
+  });
+  expect(mocks.complete.mock.calls.filter(([, , , options]) => options?.image)).toHaveLength(3);
+  expect((await listCourseConcepts(1))[0]?.citations).toEqual([
+    expect.objectContaining({ unit: 1, excerpt: '纯文字原文' }),
+    expect.objectContaining({
+      unit: 2,
+      excerpt: '图表标题',
+      visual: { text: '图表读数为 4', uncertainties: [] },
+    }),
+    expect.objectContaining({
+      unit: 3,
+      excerpt: '',
+      visual: { text: '扫描页正文', uncertainties: [] },
+    }),
+  ]);
+  expect(await compileCourseKnowledge({ ...input, visual: true })).toMatchObject({
+    published: 1,
+    added: 0,
+    reused: 1,
+    failures: [],
+  });
+  expect(await compileCourseKnowledge(input)).toMatchObject({ reused: 1, failures: [] });
+  expect(
+    (await askCourse({ courseId: 1, question: '扫描页正文', searchOnly: true })).citations,
+  ).toEqual([]);
+  const searchable = await askCourse({
+    courseId: 1,
+    question: '扫描页正文',
+    searchOnly: true,
+    includeVisual: true,
+  });
+  expect(searchable.citations[0]).toMatchObject({
+    unit: 3,
+    excerpt: '[视觉补读] 扫描页正文',
+    visual: { text: '扫描页正文' },
+  });
+  expect(mocks.complete).toHaveBeenCalledTimes(5);
 });

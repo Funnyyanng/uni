@@ -229,6 +229,7 @@ export interface LearningApi {
     courseId: number;
     question: string;
     searchOnly?: boolean;
+    includeVisual?: boolean;
   }): Promise<CourseAnswer>;
   resolveCitation(
     input: Pick<CourseCitation, 'sourceId' | 'revision'> & { courseId: number },

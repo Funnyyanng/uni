@@ -28,6 +28,8 @@ export function CourseKnowledge({
   const [error, setError] = useState('');
   const [asking, setAsking] = useState<'answer' | 'search' | null>(null);
   const [starting, setStarting] = useState(false);
+  const [visual, setVisual] = useState(false);
+  const [includeVisual, setIncludeVisual] = useState(false);
   const details = useRef<HTMLDetailsElement>(null);
   useInitializeJobs();
   const job = useJobs((state) =>
@@ -68,7 +70,12 @@ export function CourseKnowledge({
     setError('');
     setResult(undefined);
     try {
-      const next = await api.askCourse({ courseId: course.id, question, searchOnly });
+      const next = await api.askCourse({
+        courseId: course.id,
+        question,
+        searchOnly,
+        includeVisual,
+      });
       lastAnswers.set(course.id, { question, result: next });
       setResult(next);
     } catch (cause) {
@@ -109,6 +116,7 @@ export function CourseKnowledge({
         projectId: course.projectId,
         courseId: course.id,
         sourceIds: selected,
+        knowledgeVisual: visual,
         title: `整理课程知识库 · ${course.name}`,
       });
       await useJobs.getState().refresh();
@@ -167,9 +175,19 @@ export function CourseKnowledge({
           disabled={asking !== null || question.trim().length < 2}
           onClick={() => void ask(true)}
         >
-          {asking === 'search' ? '正在检索' : '只查原文'}
+          {asking === 'search' ? '正在检索' : includeVisual ? '只检索图文' : '只查原文'}
         </Button>
       </form>
+      {concepts.some(({ citations }) => citations.some(({ visual }) => !!visual)) && (
+        <label className="flex items-center gap-2 text-xs text-ink-3">
+          <input
+            type="checkbox"
+            checked={includeVisual}
+            onChange={(event) => setIncludeVisual(event.target.checked)}
+          />
+          检索时包含已补读的页面
+        </label>
+      )}
       {error && (
         <p role="alert" className="text-xs text-red">
           {error}
@@ -179,11 +197,11 @@ export function CourseKnowledge({
         <div className="space-y-3">
           <p role="status" className="text-xs text-ink-3">
             已检索 {result.indexed} 份资料
-            {result.unavailable > 0 && ` · ${result.unavailable} 份未下载或无法提取正文`}
+            {result.unavailable > 0 && ` · ${result.unavailable} 份未下载或缺少可提取正文`}
           </p>
           {!!result.sourceIssues?.length && (
             <details className="text-xs text-ink-3">
-              <summary className="cursor-pointer">查看无法检索的资料</summary>
+              <summary className="cursor-pointer">查看正文提取提示</summary>
               <ul className="mt-1 space-y-1">
                 {result.sourceIssues.map(({ sourceId, title, reason }) => (
                   <li key={sourceId}>
@@ -198,6 +216,7 @@ export function CourseKnowledge({
           {result.citations.map((citation) => (
             <div key={citation.id} className="space-y-2 rounded-control border border-line p-2">
               {link(citation)}
+              {citation.visual && <span className="ml-2 text-xs text-ink-3">含视觉补读</span>}
               <details>
                 <summary className="cursor-pointer text-xs">查看引用片段</summary>
                 <p className="my-2 whitespace-pre-wrap text-13 text-ink-2">{citation.excerpt}</p>
@@ -242,6 +261,20 @@ export function CourseKnowledge({
               {compiling ? '任务处理中' : '整理所选课件'}
             </Button>
           </div>
+          <label className="flex flex-wrap items-start gap-2 text-13">
+            <input
+              type="checkbox"
+              checked={visual}
+              disabled={compiling}
+              onChange={(event) => setVisual(event.target.checked)}
+            />
+            <span>
+              图文补读
+              <span className="ml-2 text-xs text-ink-3">
+                将缺正文或含图形的 PDF／PPTX 页图发送给当前模型，纯文字页优先使用本地正文。
+              </span>
+            </span>
+          </label>
           {job && (
             <div className="space-y-1" role="status">
               <p className="text-xs text-ink-3">
@@ -290,9 +323,23 @@ export function CourseKnowledge({
                   </ul>
                 )}
                 {entry.citations.map((citation) => (
-                  <span className="mr-2" key={citation.unit}>
+                  <div className="mb-2" key={citation.unit}>
                     {link(citation)}
-                  </span>
+                    {citation.visual && (
+                      <details className="mt-1 text-xs text-ink-3">
+                        <summary className="cursor-pointer">查看原文节选与视觉补读</summary>
+                        {citation.excerpt && (
+                          <p className="my-2 whitespace-pre-wrap">原文节选 · {citation.excerpt}</p>
+                        )}
+                        <LearningMarkdown evidenceOnly>{citation.visual.text}</LearningMarkdown>
+                        {citation.visual.uncertainties.map((item) => (
+                          <p className="text-orange" key={item}>
+                            待核对 · {item}
+                          </p>
+                        ))}
+                      </details>
+                    )}
+                  </div>
                 ))}
               </details>
             ))}

@@ -6,6 +6,7 @@ export interface CourseCitation {
   excerpt: string;
   unit: number;
   kind: 'page' | 'slide' | 'text';
+  visual?: { text: string; uncertainties: string[] };
 }
 
 export interface CourseAnswer {

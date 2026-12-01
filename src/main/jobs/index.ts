@@ -45,6 +45,7 @@ const inputSchema = z
     assignmentId: z.number().int().positive().optional(),
     scope: learningScopeSchema.optional(),
     practiceCount: z.number().int().min(1).max(20).optional(),
+    knowledgeVisual: z.boolean().optional(),
   })
   .strict();
 interface StoredJob extends ExecutionJob {
@@ -216,7 +217,7 @@ export function enqueueJob(raw: unknown): ExecutionJob {
   }
   const identity =
     input.domain === 'learning' && input.action === 'knowledge'
-      ? JSON.stringify(input.sourceIds)
+      ? JSON.stringify([input.sourceIds, input.knowledgeVisual === true])
       : input.assignmentId
         ? `assignment:${input.assignmentId}`
         : input.objectKey ||
@@ -369,7 +370,11 @@ async function run(id: string) {
       update(id, { courseName: initialCourse.name });
       let usage = job.usage;
       const { added, reused, published, failures, revisions } = await compileCourseKnowledge(
-        { courseId: initialCourse.id, sourceIds: job.input.sourceIds },
+        {
+          courseId: initialCourse.id,
+          sourceIds: job.input.sourceIds,
+          visual: job.input.knowledgeVisual,
+        },
         {
           signal: controller.signal,
           onStage: (stage, result) => update(id, { stage, result }),
