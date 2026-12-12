@@ -1,3 +1,4 @@
+import { MineruImport } from './MineruImport';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, BookOpen, LoaderCircle } from 'lucide-react';
 import type { LearningCourse } from '../../../shared/learning';
@@ -178,6 +179,7 @@ export function CourseKnowledge({
           {asking === 'search' ? '正在检索' : includeVisual ? '只检索图文' : '只查原文'}
         </Button>
       </form>
+      <MineruImport key={course.id} course={course} />
       {concepts.some(({ citations }) => citations.some(({ visual }) => !!visual)) && (
         <label className="flex items-center gap-2 text-xs text-ink-3">
           <input

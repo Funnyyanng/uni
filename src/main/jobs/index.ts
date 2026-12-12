@@ -9,7 +9,7 @@ import { checkWorkspaceSender } from '../ipc';
 import { projectDirectory } from '../workspace/api';
 import { workspacePathAffected } from '../../shared/workspace';
 import { getLearningState, queryLearningRecords, refreshLearningSources } from '../learning';
-import { compileCourseKnowledge } from '../learning/knowledge';
+import { compileCourseKnowledge, indexMineruPdf } from '../learning/knowledge';
 import type { ContextUsageView } from '../../shared/session';
 import type { LearningPracticeCard } from '../../shared/learning';
 import { learningScopesCover } from '../../shared/learning-coverage';
@@ -46,6 +46,7 @@ const inputSchema = z
     scope: learningScopeSchema.optional(),
     practiceCount: z.number().int().min(1).max(20).optional(),
     knowledgeVisual: z.boolean().optional(),
+    mineruRevision: z.string().min(1).max(512).optional(),
   })
   .strict();
 interface StoredJob extends ExecutionJob {
@@ -200,7 +201,9 @@ export function enqueueJob(raw: unknown): ExecutionJob {
   if (
     input.domain === 'learning' &&
     (!input.courseId ||
-      !['assignment', 'notes', 'review', 'study', 'practice', 'knowledge'].includes(input.action))
+      !['assignment', 'notes', 'review', 'study', 'practice', 'knowledge', 'mineru'].includes(
+        input.action,
+      ))
   )
     throw new Error('学习任务缺少课程或操作');
   if (input.scope && input.scope.courseId !== input.courseId)
@@ -215,18 +218,26 @@ export function enqueueJob(raw: unknown): ExecutionJob {
       throw new Error('请选择 1 至 50 份本课程资料');
     input.sourceIds = [...new Set(input.sourceIds)].sort();
   }
+  if (
+    input.domain === 'learning' &&
+    input.action === 'mineru' &&
+    (input.sourceIds?.length !== 1 || !input.sourceIds[0] || !input.mineruRevision)
+  )
+    throw new Error('请重新选择要上传的 PDF 及版本');
   const identity =
-    input.domain === 'learning' && input.action === 'knowledge'
-      ? JSON.stringify([input.sourceIds, input.knowledgeVisual === true])
-      : input.assignmentId
-        ? `assignment:${input.assignmentId}`
-        : input.objectKey ||
-          JSON.stringify([
-            input.domain === 'project' ? input.prompt : undefined,
-            input.targetId,
-            [...(input.sourceIds ?? [])].sort(),
-            [...(input.paths ?? [])].sort(),
-          ]);
+    input.domain === 'learning' && input.action === 'mineru'
+      ? JSON.stringify([input.sourceIds, input.mineruRevision])
+      : input.domain === 'learning' && input.action === 'knowledge'
+        ? JSON.stringify([input.sourceIds, input.knowledgeVisual === true])
+        : input.assignmentId
+          ? `assignment:${input.assignmentId}`
+          : input.objectKey ||
+            JSON.stringify([
+              input.domain === 'project' ? input.prompt : undefined,
+              input.targetId,
+              [...(input.sourceIds ?? [])].sort(),
+              [...(input.paths ?? [])].sort(),
+            ]);
   const key = JSON.stringify([
     input.projectId,
     input.domain,
@@ -266,7 +277,9 @@ export function enqueueJob(raw: unknown): ExecutionJob {
     usage: null,
     sourceVersions: [],
     outputDirectory:
-      input.action === 'knowledge' && input.domain === 'learning' ? undefined : outputDirectory,
+      ['knowledge', 'mineru'].includes(input.action) && input.domain === 'learning'
+        ? undefined
+        : outputDirectory,
     createdAt: now,
     startedAt: null,
     finishedAt: null,
@@ -363,6 +376,29 @@ async function run(id: string) {
       (course) => course.id === job.courseId && course.projectId === job.projectId,
     );
     if (!initialCourse) throw new Error('课程尚未关联本地项目，请先同步课程资料');
+    if (job.action === 'mineru') {
+      if (read(id).status !== 'running' || stopping) return;
+      const controller = new AbortController();
+      activeController = controller;
+      const sourceId = job.input.sourceIds?.[0];
+      const version = job.input.mineruRevision;
+      if (!sourceId || !version) throw new Error('请重新选择要上传的 PDF');
+      update(id, { courseName: initialCourse.name, stage: '核对文件版本并通过 MinerU 识别正文' });
+      const pages = await indexMineruPdf(initialCourse, sourceId, version, controller.signal);
+      if (controller.signal.aborted || stopping || read(id).status !== 'running') return;
+      finish(id, {
+        status: 'completed',
+        stage: '已补充可检索正文',
+        result:
+          '已识别 ' + pages + ' 页，可在「问这门课」中检索并打开原页。公式和数字请对照原文核实。',
+        error: null,
+        sourceVersions: [{ sourceId, version }],
+        resultRefs: [
+          { kind: 'course-knowledge', courseId: initialCourse.id, title: '打开课程知识库' },
+        ],
+      });
+      return;
+    }
     if (job.action === 'knowledge') {
       if (read(id).status !== 'running' || stopping) return;
       const controller = new AbortController();

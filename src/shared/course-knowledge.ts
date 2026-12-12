@@ -7,6 +7,7 @@ export interface CourseCitation {
   unit: number;
   kind: 'page' | 'slide' | 'text';
   visual?: { text: string; uncertainties: string[] };
+  mineru?: boolean;
 }
 
 export interface CourseAnswer {
@@ -27,7 +28,7 @@ export interface CourseConcept {
 
 export function citationLabel(citation: CourseCitation) {
   return citation.kind === 'page'
-    ? `第 ${citation.unit} 页`
+    ? `第 ${citation.unit} 页${citation.mineru ? ' · MinerU 识别，待核对' : ''}`
     : citation.kind === 'slide'
       ? `第 ${citation.unit} 张幻灯片`
       : `正文第 ${citation.unit} 段`;

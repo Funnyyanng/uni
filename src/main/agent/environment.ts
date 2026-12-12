@@ -9,6 +9,7 @@ import { localCourseContext } from '../canvas/local-sync';
 import { contextFor } from '../context';
 import { remoteProjectOf } from '../workspace/api';
 import { remoteById, targetOf } from '../remotes/api';
+import { mineruTools } from '../mineru';
 import { remoteTools } from '../remotes/operations';
 import { syncRemoteContext } from '../remotes/context';
 import { COMMAND_BRIDGE, startDomainBridge } from './commands';
@@ -145,7 +146,7 @@ export function agentEnvironment() {
         globalSkillDirs: [...globalSkillDirectories(), join(piAgentDir(), 'skills')],
         disabledSkills: effectiveDisabledSkills(),
         disabledTools: [...readDisabledTools()],
-        customTools: [...webTools, ...mcpTools()],
+        customTools: [...webTools, ...mcpTools(), ...mineruTools(cwd)],
         ...packages,
       };
     },

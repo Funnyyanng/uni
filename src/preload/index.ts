@@ -12,6 +12,7 @@ import { capabilityApi as capability } from './capabilities';
 import { layout } from './layout';
 import { learning } from './learning';
 import { pan } from './pan';
+import { mineru } from './mineru';
 import { jobs } from './jobs';
 import { life } from './life';
 import { projects } from './projects';
@@ -58,6 +59,7 @@ contextBridge.exposeInMainWorld('dela', {
   layout,
   learning,
   pan,
+  mineru,
   jobs,
   life,
   projects,

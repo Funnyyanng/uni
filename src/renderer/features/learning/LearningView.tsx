@@ -295,7 +295,7 @@ export function LearningView() {
               作业: ['assignment', 'review'],
               笔记: ['notes'],
               练习: ['practice', 'study'],
-              知识库: ['knowledge'],
+              知识库: ['knowledge', 'mineru'],
             }[tab]
           }
           courseId={tab === '作业' ? undefined : course?.id}

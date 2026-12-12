@@ -12,6 +12,7 @@ import {
 import { registerTodoIpc, refreshTodos } from './todo';
 import { registerLearningIpc } from './learning/ipc';
 import { registerPanIpc, startPanAutoPull, stopPanSync } from './pan';
+import { registerMineruIpc } from './mineru';
 import { initializeJobs, registerJobsIpc, shutdownJobs, cancelJobsShutdown } from './jobs';
 import { registerLifeIpc, dueLifeReminders, markLifeReminderNotified } from './life';
 import { registerProjectsIpc } from './projects/ipc';
@@ -227,6 +228,7 @@ app
     registerTodoIpc();
     registerLearningIpc();
     registerPanIpc();
+    registerMineruIpc(invalidateSessions);
     registerJobsIpc();
     registerLifeIpc();
     registerProjectsIpc();

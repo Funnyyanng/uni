@@ -8,6 +8,7 @@ import { SettingsGroup } from '../SettingsGroup';
 import { errorText } from '../../../workspace/store';
 import { showToast } from '../../../app/toasts';
 import { SearchConfigDialog } from './SearchConfigDialog';
+import { MineruSection } from './MineruSection';
 
 /** 按领域聚拢能力（顺序取主进程返回的领域顺序，不依赖同名项相邻）。 */
 function groupByDomain(capabilities: AgentCapabilityView[]) {
@@ -75,6 +76,7 @@ export function CapabilitiesSection() {
         <p className="text-13 text-ink-3">内置能力配置仅在桌面端可用。</p>
       ) : (
         <>
+          <MineruSection />
           {capabilities === null && !error ? (
             <SettingsGroup>
               <p className="flex items-center gap-2 py-3.5 text-xs text-ink-3" role="status">

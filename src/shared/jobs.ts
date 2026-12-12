@@ -16,6 +16,7 @@ export interface JobInput {
   scope?: LearningScope;
   practiceCount?: number;
   knowledgeVisual?: boolean;
+  mineruRevision?: string;
 }
 export type JobStatus =
   | 'queued'

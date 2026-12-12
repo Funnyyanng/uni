@@ -23,6 +23,7 @@ export class CredentialDecryptionError extends Error {
           'llm-providers.bin': '模型服务配置',
           'mail-credentials.bin': '邮箱凭据',
           'canvas-token.bin': 'Canvas 凭据',
+          'mineru-token.bin': 'MinerU 凭据',
           'shuiyuan-key.bin': '水源凭据',
         } as Record<string, string>
       )[basename(path)] ?? '凭据';
@@ -88,6 +89,26 @@ export function loadMailCredentials(): MailCredential | null {
 
 export function clearMailCredentials(): void {
   removeSealed(credentialPath());
+}
+
+function mineruTokenPath(): string {
+  return join(app.getPath('userData'), 'mineru-token.bin');
+}
+
+export function saveMineruToken(token: string, enabled: boolean) {
+  writeSealed(mineruTokenPath(), JSON.stringify({ token, enabled }));
+}
+
+export function loadMineruToken(): { token: string; enabled: boolean } | null {
+  const payload = readSealed(mineruTokenPath());
+  if (payload === null) return null;
+  const value = JSON.parse(payload);
+  if (!value || typeof value.token !== 'string' || !value.token) return null;
+  return { token: value.token, enabled: value.enabled === true };
+}
+
+export function clearMineruToken() {
+  removeSealed(mineruTokenPath());
 }
 
 function canvasTokenPath(): string {

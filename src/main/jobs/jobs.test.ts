@@ -9,6 +9,7 @@ const mock = vi.hoisted(() => ({
   validateScope: vi.fn(),
   records: vi.fn(),
   compile: vi.fn(),
+  mineru: vi.fn(),
   notes: [] as unknown[],
   listeners: new Set<(event: RunEvent) => void>(),
 }));
@@ -36,7 +37,10 @@ vi.mock('../learning', () => ({
     notes: mock.notes,
   }),
 }));
-vi.mock('../learning/knowledge', () => ({ compileCourseKnowledge: mock.compile }));
+vi.mock('../learning/knowledge', () => ({
+  compileCourseKnowledge: mock.compile,
+  indexMineruPdf: mock.mineru,
+}));
 vi.mock('../learning/scope', () => ({ validateLearningScope: mock.validateScope }));
 vi.mock('../canvas/local-sync', () => ({
   syncLocalCanvas: vi.fn(async () => ({ failed: [], conflicts: [] })),
@@ -587,4 +591,34 @@ it('cancels the running course compilation without marking it completed', async 
   await idle();
   expect(signal!.aborted).toBe(true);
   expect(jobs.getJobState().jobs[0]?.status).toBe('stopped');
+});
+it('MinerU 仅处理用户确认的一份文件及版本，重复操作复用任务，不创建模型会话', async () => {
+  const single = {
+    domain: 'learning',
+    projectId,
+    title: '识别 PDF',
+    action: 'mineru',
+    courseId: 7,
+    sourceIds: ['pdf'],
+    mineruRevision: 'rev1',
+  };
+  expect(() => jobs.enqueueJob({ ...single, mineruRevision: undefined })).toThrow('重新选择');
+  expect(() => jobs.enqueueJob({ ...single, sourceIds: ['pdf', 'other'] })).toThrow('重新选择');
+  mock.mineru.mockResolvedValueOnce(3);
+  const first = jobs.enqueueJob(single);
+  expect(jobs.enqueueJob(single).id).toBe(first.id);
+  await idle();
+  expect(mock.mineru).toHaveBeenCalledWith(
+    expect.objectContaining({ id: 7 }),
+    'pdf',
+    'rev1',
+    expect.any(AbortSignal),
+  );
+  expect(mock.mineru).toHaveBeenCalledTimes(1);
+  expect(mock.ask).not.toHaveBeenCalled();
+  expect(jobs.getJobState().jobs[0]).toMatchObject({
+    status: 'completed',
+    sourceVersions: [{ sourceId: 'pdf', version: 'rev1' }],
+    resultRefs: [{ kind: 'course-knowledge', courseId: 7 }],
+  });
 });

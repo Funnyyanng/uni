@@ -1,5 +1,5 @@
 import { statSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
@@ -13,7 +13,9 @@ const mocks = vi.hoisted(() => ({
   provider: vi.fn(),
   database: vi.fn(),
   document: vi.fn(),
+  parse: vi.fn(),
 }));
+vi.mock('../../mineru', () => ({ parseMineruDocument: mocks.parse }));
 vi.mock('../../database', () => ({ getDatabase: mocks.database }));
 vi.mock('../index', () => ({
   getLearningCourses: mocks.courses,
@@ -44,6 +46,7 @@ vi.mock('../../canvas/local-bindings', () => ({
 
 import {
   askCourse,
+  indexMineruPdf,
   explainPassage,
   compileCourseKnowledge,
   listCourseConcepts,
@@ -324,4 +327,106 @@ it('keeps native text separate and renders only the pages needing vision, with c
     visual: { text: '扫描页正文' },
   });
   expect(mocks.complete).toHaveBeenCalledTimes(5);
+});
+
+async function pdfFixture() {
+  const pdf = join(folder, '讲义.pdf');
+  const content = '%PDF-1.5\nTest fixture only';
+  const hash = createHash('sha256').update(content).digest('hex');
+  await writeFile(pdf, content);
+  const course = mocks.courses()[0];
+  const source = course.sources[0];
+  Object.assign(source, { localPath: pdf, title: '讲义.pdf', revision: hash });
+  return { course, source, pdf, hash };
+}
+
+it('indexes only explicitly requested MinerU pages while keeping native citations and lecture sources', async () => {
+  const { course, source, pdf, hash } = await pdfFixture();
+  const script = join(folder, 'local.cjs');
+  await writeFile(
+    script,
+    `
+    const { writeFileSync } = require('node:fs');
+    const { join } = require('node:path');
+    const output = process.argv[process.argv.indexOf('--output') + 1];
+    writeFileSync(join(output, 'content.md'), '利息税盾');
+    console.log(JSON.stringify({status:'extracted',pageIndex:[{page:1,startLine:1,endLine:1}],missingPages:[2]}));
+  `,
+  );
+  mocks.document.mockResolvedValue({
+    jobId: 'fixture',
+    python: process.execPath,
+    script,
+    input: pdf,
+    output: folder,
+  });
+  const query = { courseId: 1, question: '无风险利率', searchOnly: true };
+  expect((await askCourse(query)).citations).toEqual([]);
+  expect(mocks.parse).not.toHaveBeenCalled();
+  mocks.parse.mockResolvedValue({
+    pages: [
+      { page: 1, text: '现金流量' },
+      { page: 2, text: '无风险利率' },
+      { page: 3, text: ' ' },
+    ],
+  });
+  expect(await indexMineruPdf(course, source.sourceId, hash)).toBe(2);
+  expect(mocks.parse).toHaveBeenCalledWith(await realpath(pdf), folder, undefined, false, hash);
+  const indexed = await askCourse(query);
+  expect(indexed.citations).toEqual([
+    expect.objectContaining({ unit: 2, mineru: true, revision: hash, excerpt: '无风险利率' }),
+  ]);
+  expect((await askCourse({ ...query, question: '现金流量' })).citations[0]).toMatchObject({
+    unit: 1,
+    mineru: true,
+  });
+  const native = await askCourse({ ...query, question: '利息税盾' });
+  expect(native.citations[0]).toMatchObject({ unit: 1, excerpt: '利息税盾' });
+  expect(native.citations[0]?.mineru).toBeUndefined();
+  expect(mocks.document).toHaveBeenCalledTimes(1);
+  expect(mocks.complete).not.toHaveBeenCalled();
+  mocks.complete.mockResolvedValueOnce(lecture([1, 2])).mockResolvedValueOnce(review);
+  expect(await compileCourseKnowledge(input)).toMatchObject({ published: 1, failures: [] });
+  const payload = JSON.parse(mocks.complete.mock.calls[0]![2]);
+  expect(payload.evidence[0].text).toContain('利息税盾');
+  expect(payload.evidence[0].text).toContain('现金流量');
+  expect(payload.evidence[1]).toMatchObject({
+    unit: 2,
+    mineru: true,
+    text: expect.stringContaining('待核对'),
+  });
+  expect((await listCourseConcepts(1))[0]?.citations[1]?.mineru).toBe(true);
+  expect(mocks.parse).toHaveBeenCalledTimes(1);
+  await writeFile(pdf, 'changed');
+  source.revision = createHash('sha256').update('changed').digest('hex');
+  expect((await askCourse(query)).citations).toEqual([]);
+  expect(mocks.parse).toHaveBeenCalledTimes(1);
+});
+
+it('rejects stale, non-PDF, outside, interrupted and unpaged uploads without publishing stale evidence', async () => {
+  const orig = mocks.courses()[0];
+  await expect(indexMineruPdf(orig, 'file:1', revision)).rejects.toThrow('PDF');
+  const { course, source, pdf, hash } = await pdfFixture();
+  await expect(indexMineruPdf(course, source.sourceId, 'stale')).rejects.toThrow('版本');
+  await expect(
+    indexMineruPdf(course, source.sourceId, hash, AbortSignal.abort()),
+  ).rejects.toThrow();
+  const alias = join(folder, 'alias.pdf');
+  await symlink(process.execPath, alias);
+  source.localPath = alias;
+  await expect(indexMineruPdf(course, source.sourceId, hash)).rejects.toThrow('课程目录');
+  source.localPath = pdf;
+  expect(mocks.parse).not.toHaveBeenCalled();
+  mocks.parse.mockResolvedValueOnce({ pages: [], markdown: 'unpaged' });
+  await expect(indexMineruPdf(course, source.sourceId, hash)).rejects.toThrow('页码');
+  mocks.parse.mockImplementationOnce(async () => {
+    await writeFile(pdf, 'changed');
+    return { pages: [{ page: 1, text: '现金流量' }] };
+  });
+  await expect(indexMineruPdf(course, source.sourceId, hash)).rejects.toThrow('变化');
+  await expect(indexMineruPdf(course, source.sourceId, hash)).rejects.toThrow('版本');
+  expect(mocks.parse).toHaveBeenCalledTimes(2);
+  expect(
+    (await askCourse({ courseId: 1, question: '现金流量', searchOnly: true })).citations,
+  ).toEqual([]);
 });
