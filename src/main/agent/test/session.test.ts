@@ -86,6 +86,8 @@ vi.mock('../extensions', () => ({
 vi.mock('../packages', () => ({ packagesEnabled: () => false }));
 import {
   askSession,
+  listSessions,
+  archivedSessions,
   invalidateSessions,
   newSession,
   openSession,
@@ -639,4 +641,11 @@ describe('上下文用量', () => {
     expect(contextUsageView(snapshot as never)?.cachedTokens).toBeUndefined();
     expect(contextUsageView(snapshot as never)?.inputTokens).toBe(400_000);
   });
+});
+
+it('returns booleans for pins in both recent and archived lists', () => {
+  state.db!.exec(`INSERT INTO sessions (id,file,message_count,pinned,archived,created_at,updated_at)
+    VALUES ('regular','r',1,0,0,'1','1'), ('pinned','p',1,1,0,'1','1'),('archived','a',1,0,1,'1','1')`);
+  expect(listSessions(null, '').map((item) => item.pinned)).toEqual([true, false]);
+  expect(archivedSessions()[0]?.pinned).toBe(false);
 });
