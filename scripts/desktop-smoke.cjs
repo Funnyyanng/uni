@@ -61,6 +61,15 @@ async function run(window) {
   };
   await wait(() => js("!!document.querySelector('main')"), 'app mounted');
   assert.equal(await js('window.dela.platform'), process.platform);
+  assert.deepEqual(await js('window.dela.mineru.getState()'), {
+    configured: false,
+    enabled: false,
+  });
+  assert.deepEqual(await js('window.dela.delegations.list()'), []);
+  assert.equal(await js('window.dela.delegations.setLimit(2)'), 2);
+  assert.equal(await js('window.dela.delegations.limit()'), 2);
+  assert.equal(await js('window.dela.delegations.setLimit(4)'), 4);
+  assert.equal(await js('window.dela.pan.getState().then(s=>s.periodicPull)'), false);
   if (process.platform === 'darwin') {
     // 品牌源图是 1254 像素，Dock 必须用构建生成的 1024 画布图标，而不是未加留白的源图。
     assert.ok(dockIcon && !dockIcon.isEmpty(), 'Dock icon must use generated macOS assets');
@@ -240,6 +249,11 @@ async function run(window) {
   const project = await js(
     "window.dela.workspace.create({ parentId: null, name: '生命周期测试', kind: 'project' })",
   );
+  const synced = await js(
+    `window.dela.pan.getState().then(s=>s.projects.find(p=>p.id==='${project.id}'))`,
+  );
+  assert.equal(synced.autoPull, false);
+  assert.equal(synced.lastSyncedAt, null);
   const id = randomUUID();
   await js(`window.dela.terminal.create('${project.id}', '${id}')`);
   const checkRuntime = async (marker) => {
