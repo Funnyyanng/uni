@@ -37,11 +37,22 @@ export function MineruImport({ course }: { course: LearningCourse }) {
     }
   }
   async function start() {
-    if (!source || starting || busy || !window.dela) return;
+    if (!source || starting || busy || !state?.enabled || !window.dela) return;
     setStarting(true);
     setError('');
     setNotice('');
     try {
+      const current = await window.dela.mineru.getState();
+      setState(current);
+      if (
+        !current.enabled ||
+        !current.configured ||
+        (current.mode ?? 'pro') !== (state.mode ?? 'pro')
+      ) {
+        setSelected('');
+        setNotice('MinerU 配置已变化，请核对解析方式并重新选择文件。');
+        return;
+      }
       const job = await window.dela.jobs.enqueue({
         domain: 'learning',
         action: 'mineru',
@@ -73,9 +84,16 @@ export function MineruImport({ course }: { course: LearningCourse }) {
     >
       <summary className="cursor-pointer font-medium">扫描件查不到文字？用 MinerU 补充正文</summary>
       <p className="mt-2 text-xs leading-relaxed text-ink-3">
-        仅对你有权共享的资料使用。点击后会将所选的整份 PDF 上传至第三方 MinerU
-        解析，已有缓存时直接复用。识别结果按原页码保存在本地，公式和数字请对照原文。
+        仅对你有权共享的资料使用。点击「上传并解析」后，所选 PDF 的全部页面将发送至第三方
+        MinerU。已有缓存时直接复用，识别结果按原页码保存在本地。
       </p>
+      {state?.enabled && (
+        <p className="mt-1 text-xs leading-relaxed text-ink-2">
+          {state.mode === 'lite'
+            ? '轻量版逐页解析，每份最多 10 MB、20 页。公式、表格和插图可能不完整，请核对原文。'
+            : '精准版每份最多 200 MB、200 页。公式和数字请对照原文。'}
+        </p>
+      )}
       <div className="mt-3 flex flex-wrap items-center gap-2">
         {!files.length ? (
           <span>本课程暂无可解析的本地 PDF</span>
@@ -83,7 +101,7 @@ export function MineruImport({ course }: { course: LearningCourse }) {
           <>
             <select
               aria-label="要上传给 MinerU 的 PDF"
-              className="h-9 min-w-0 flex-1 rounded-control border border-line bg-surface px-2"
+              className="h-9 min-w-0 flex-[1_1_12rem] rounded-control border border-line bg-surface px-2"
               value={source ? selected : ''}
               disabled={busy || starting}
               onChange={(e) => {
@@ -99,8 +117,18 @@ export function MineruImport({ course }: { course: LearningCourse }) {
               ))}
             </select>
             <Button size="sm" disabled={!source || busy || starting} onClick={() => void start()}>
-              {busy ? '任务处理中' : '上传并解析'}
+              {busy ? '任务处理中' : starting ? '正在核对…' : '上传并解析'}
             </Button>
+            {state.mode === 'lite' && (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={starting}
+                onClick={() => useNavigationStore.getState().openSettings('capabilities')}
+              >
+                切换到精准版
+              </Button>
+            )}
           </>
         ) : (
           <>
@@ -109,7 +137,7 @@ export function MineruImport({ course }: { course: LearningCourse }) {
               variant="outline"
               onClick={() => useNavigationStore.getState().openSettings('capabilities')}
             >
-              设置并启用 MinerU
+              {state?.configured ? '恢复 MinerU 解析' : '设置并启用 MinerU'}
             </Button>
             <Button size="sm" variant="outline" onClick={() => void check()}>
               重新检查
@@ -129,7 +157,7 @@ export function MineruImport({ course }: { course: LearningCourse }) {
         </p>
       )}
       {error && (
-        <p className="mt-2 text-xs text-danger" role="alert">
+        <p className="mt-2 text-xs text-red" role="alert">
           {error}
         </p>
       )}

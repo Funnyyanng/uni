@@ -11,7 +11,8 @@ export function MineruSection() {
   const api = window.dela?.mineru;
   const [state, setState] = useState<MineruState>();
   const [token, setToken] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState('');
+  const busy = !!pending;
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [editing, setEditing] = useState(false);
@@ -34,14 +35,24 @@ export function MineruSection() {
   }, [api]);
 
   if (!api) return null;
-  async function run(operation: () => Promise<MineruState | void>, message = '') {
+  const lite = state?.mode === 'lite';
+  const hasToken = state?.configured && !lite;
+  async function run(
+    operation: () => Promise<MineruState | void | string>,
+    message = '',
+    progress = '处理中…',
+  ) {
     if (busy) return;
-    setBusy(true);
+    setPending(progress);
     setRemoving(false);
     setError('');
     setNotice('');
     try {
       const value = await operation();
+      if (typeof value === 'string') {
+        setNotice(value);
+        return;
+      }
       if (value) {
         setToken('');
         setState(value);
@@ -51,7 +62,7 @@ export function MineruSection() {
     } catch (cause) {
       setError(errorText(cause));
     } finally {
-      setBusy(false);
+      setPending('');
     }
   }
   return (
@@ -69,7 +80,13 @@ export function MineruSection() {
     >
       <div className="grid gap-3 py-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-13 font-medium text-ink">识别扫描件、公式、表格与插图</h3>
+          <h3 className="text-13 font-medium text-ink">
+            {state?.configured
+              ? lite
+                ? '轻量版 · 逐页识别 PDF'
+                : '精准版 · 识别扫描件、公式和表格'
+              : '选择解析方式'}
+          </h3>
           {state && (
             <span className="text-xs text-ink-3">
               {state.enabled ? '已启用' : state.configured ? '已暂停' : '未配置'}
@@ -77,9 +94,32 @@ export function MineruSection() {
           )}
         </div>
         <p className="text-xs leading-relaxed text-ink-2">
-          支持 PDF、Word、PowerPoint 和 Excel。使用时会将整份文件上传至 MinerU，每份最多 200 MB、200
-          页。Agent 在上传前会请求确认。解析缓存 7 天后过期。已加入课程索引的正文会单独保留。
+          确认解析后会将整份文件上传至 MinerU。普通检索不上传，Agent 上传前会请求确认。
         </p>
+        {state && !hasToken && (
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="min-w-48 flex-1 text-xs leading-relaxed text-ink-2">
+              轻量版无需 Token，支持 PDF、DOCX、PPTX 和 XLSX，每份最多 10 MB、20 页。PDF
+              逐页上传，识别出的公式、表格和插图可能不完整。
+            </p>
+            {!state.configured && (
+              <Button
+                size="sm"
+                disabled={busy}
+                onClick={() =>
+                  void run(() => api.enableLite(), '已启用轻量解析，可用内置示例测试。')
+                }
+              >
+                启用轻量解析
+              </Button>
+            )}
+          </div>
+        )}
+        {(!lite || editing) && state && (
+          <p className="text-xs leading-relaxed text-ink-2">
+            精准版需个人 Token，支持 PDF、Word、PowerPoint 和 Excel，每份最多 200 MB、200 页。
+          </p>
+        )}
         {!state && !error && (
           <p className="text-xs text-ink-3" role="status">
             正在读取配置…
@@ -93,7 +133,7 @@ export function MineruSection() {
               if (token.trim())
                 void run(
                   () => api.saveToken(token.trim()),
-                  'Token 已验证并加密保存在本机，MinerU 已启用。',
+                  'Token 已验证并加密保存在本机，精准版已启用。',
                 );
             }}
           >
@@ -152,39 +192,90 @@ export function MineruSection() {
                   setNotice('');
                 }}
               >
-                更换 Token
+                {lite ? '切换到精准版' : '更换 Token'}
               </Button>
-              {removing ? (
-                <>
+              {hasToken &&
+                (removing ? (
+                  <>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={busy}
+                      onClick={() => setRemoving(false)}
+                    >
+                      取消
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() =>
+                        void run(
+                          () => api.removeToken(),
+                          'Token 已移除，已保存的课程内容不受影响。',
+                        )
+                      }
+                    >
+                      确认移除 Token
+                    </Button>
+                  </>
+                ) : (
                   <Button
-                    size="sm"
                     variant="ghost"
-                    disabled={busy}
-                    onClick={() => setRemoving(false)}
-                  >
-                    取消
-                  </Button>
-                  <Button
                     size="sm"
-                    variant="outline"
                     disabled={busy}
-                    onClick={() =>
-                      void run(() => api.removeToken(), 'Token 已移除，已保存的课程内容不受影响。')
-                    }
+                    onClick={() => setRemoving(true)}
                   >
-                    确认移除 Token
+                    移除 Token
                   </Button>
-                </>
-              ) : (
-                <Button variant="ghost" size="sm" disabled={busy} onClick={() => setRemoving(true)}>
-                  移除 Token
-                </Button>
-              )}
+                ))}
             </div>
           )
         )}
-        <div className="flex flex-wrap items-center justify-between border-t border-line pt-2">
-          <span className="text-xs text-ink-3">清理后再次解析需要重新上传</span>
+        {state?.enabled && !editing && !removing && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
+            <p className="text-xs leading-relaxed text-ink-2" id="mineru-test-notice">
+              测试会向 MinerU 上传一份内置 PDF，不含个人信息或课程资料。
+            </p>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              aria-describedby="mineru-test-notice"
+              onClick={() =>
+                void run(
+                  async () => {
+                    const result = await api.testConnection();
+                    const mode = result.mode === 'lite' ? '轻量版' : '精准版';
+                    const status = result.cached ? '读取缓存，未验证当前连接' : '在线解析成功';
+                    return `${mode} · ${status} · ${result.pages} 页\n${result.text}`;
+                  },
+                  '',
+                  '正在解析内置测试 PDF…',
+                )
+              }
+            >
+              测试解析
+            </Button>
+          </div>
+        )}
+        {busy && (
+          <p role="status" className="text-xs text-ink-3">
+            {pending}
+          </p>
+        )}
+        {notice && (
+          <p
+            role="status"
+            className="max-h-36 overflow-auto whitespace-pre-wrap break-words rounded-control bg-surface px-3 py-2 text-xs leading-relaxed text-ink-2"
+          >
+            {notice}
+          </p>
+        )}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2">
+          <span className="min-w-48 flex-1 text-xs text-ink-3">
+            缓存保留 7 天，清理后再次解析需重新上传。已加入课程索引的正文会单独保留。
+          </span>
           <Button
             size="sm"
             variant="ghost"
@@ -194,16 +285,6 @@ export function MineruSection() {
             清理解析缓存
           </Button>
         </div>
-        {busy && (
-          <p role="status" className="text-xs text-ink-3">
-            处理中…
-          </p>
-        )}
-        {notice && (
-          <p role="status" className="text-xs text-ink-2">
-            {notice}
-          </p>
-        )}
         {error && (
           <p role="alert" className="text-xs text-red">
             {error}

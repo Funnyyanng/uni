@@ -18,6 +18,7 @@ const env = vi.hoisted(() => ({
   confirm: vi.fn(),
   handlers: new Map<string, (event: unknown, input?: unknown) => unknown>(),
   sender: vi.fn(),
+  lite: '',
 }));
 vi.mock('electron', () => ({
   app: { getPath: () => env.root },
@@ -30,6 +31,12 @@ vi.mock('electron', () => ({
   ipcMain: {
     handle: (name: string, fn: (event: unknown, input?: unknown) => unknown) =>
       env.handlers.set(name, fn),
+  },
+}));
+vi.mock('../../settings/prefs', () => ({
+  readSetting: () => env.lite,
+  writeSetting: (_key: string, value: string) => {
+    env.lite = value;
   },
 }));
 vi.mock('../../ipc', () => ({ checkWorkspaceSender: env.sender }));
@@ -69,6 +76,7 @@ function mockRequest(data: Buffer<ArrayBuffer>) {
 }
 
 beforeEach(async () => {
+  env.lite = '';
   env.root = await mkdtemp(join(tmpdir(), 'uni-mineru-'));
   course = join(env.root, 'Course');
   await mkdir(course);
@@ -251,4 +259,67 @@ it('expires the local cache after seven days, and aborts polling without caching
     cached: true,
     markdown: 'second',
   });
+});
+
+function mockLite(text: string) {
+  fetchMock
+    .mockResolvedValueOnce(
+      Response.json({ code: 0, data: { task_id: 'public', file_url: upload } }),
+    )
+    .mockResolvedValueOnce(new Response(null, { status: 200 }))
+    .mockResolvedValueOnce(
+      Response.json({ code: 0, data: { state: 'done', markdown_url: download } }),
+    )
+    .mockResolvedValueOnce(new Response(text));
+}
+async function pdfPages(count: number) {
+  const { PDFDocument } = await import('pdf-lib');
+  const doc = await PDFDocument.create();
+  for (let i = 0; i < count; i++) doc.addPage().drawText('Example ' + i);
+  await writeFile(file, await doc.save());
+}
+it('轻量版只提交明确授权的内容，逐页保留准确位置，跨模式不混用缓存', async () => {
+  registerMineruIpc(vi.fn());
+  const call = (name: string, value?: unknown) => env.handlers.get('mineru:' + name)!({}, value);
+  expect(call('enable-lite')).toEqual({ configured: true, enabled: true, mode: 'lite' });
+  await pdfPages(2);
+  mockLite('first page');
+  mockLite('second page');
+  const doc = await parseMineruDocument(file, course, undefined, true);
+  expect(env.confirm).toHaveBeenCalledOnce();
+  expect(doc.pages).toEqual([
+    { page: 1, text: 'first page' },
+    { page: 2, text: 'second page' },
+  ]);
+  expect(fetchMock).toHaveBeenCalledTimes(8);
+  const { PDFDocument } = await import('pdf-lib');
+  for (const n of [1, 5]) {
+    const upload = fetchMock.mock.calls[n]![1]!.body as Blob;
+    const single = await PDFDocument.load(await upload.arrayBuffer());
+    expect(single.getPageCount()).toBe(1);
+  }
+  expect(
+    fetchMock.mock.calls.every((call) => !new Headers(call[1]?.headers).has('Authorization')),
+  ).toBe(true);
+  expect((await parseMineruDocument(file, course)).cached).toBe(true);
+  expect(fetchMock).toHaveBeenCalledTimes(8);
+  expect(call('set-enabled', false)).toMatchObject({ enabled: false, mode: 'lite' });
+  await expect(parseMineruDocument(file, course)).rejects.toThrow('请先');
+  saveMineruToken('sample', true);
+  expect(() => call('enable-lite')).toThrow('已配置精准版');
+  mockRequest(archive('precision mode'));
+  expect(await parseMineruDocument(file, course)).toMatchObject({
+    cached: false,
+    markdown: 'precision mode',
+  });
+});
+it('超出轻量版限制时不上传，服务端限流时明确说明且不缓存错误', async () => {
+  env.lite = '1';
+  await pdfPages(21);
+  await expect(parseMineruDocument(file, course)).rejects.toThrow('20 页');
+  expect(fetchMock).not.toHaveBeenCalled();
+  await pdfPages(1);
+  fetchMock.mockResolvedValueOnce(new Response(null, { status: 429 }));
+  await expect(parseMineruDocument(file, course)).rejects.toThrow('频繁');
+  expect(await readdir(join(env.root, 'Cache', 'mineru'))).toEqual([]);
 });

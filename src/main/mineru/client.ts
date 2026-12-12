@@ -102,3 +102,74 @@ export async function extractDocument(
     await delay(3000, undefined, { signal });
   }
 }
+
+const liteApi = 'https://mineru.net/api/v1/agent/parse/';
+const liteTicket = z.object({ task_id: z.string().min(1), file_url: z.string() });
+const liteProgress = z.object({ state: z.string(), markdown_url: z.string().optional() });
+
+function liteError(status: number) {
+  return new Error(
+    status === 429
+      ? 'MinerU 轻量解析请求过于频繁，请稍后重试。'
+      : 'MinerU 轻量解析请求失败（HTTP ' + status + '）。',
+  );
+}
+
+async function liteRequest(path: string, signal: AbortSignal, body?: object) {
+  const result = await fetch(liteApi + path, {
+    method: body ? 'POST' : 'GET',
+    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+    signal,
+    redirect: 'error',
+  });
+  if (!result.ok) throw liteError(result.status);
+  const value = envelope.safeParse(await result.json());
+  if (!value.success) throw new Error('MinerU 轻量接口响应异常。');
+  if (String(value.data.code) !== '0')
+    throw new Error(
+      'MinerU 轻量解析失败（' + String(value.data.code).slice(0, 30) + '），请检查文件或稍后重试。',
+    );
+  return value.data.data;
+}
+export async function extractLite(document: Blob, ext: string, signal: AbortSignal) {
+  if (document.size > 10 * 1024 * 1024)
+    throw new Error('MinerU 轻量版每份文档最多 10 MB，请改用精准版。');
+  const ticket = liteTicket.parse(
+    await liteRequest('file', signal, {
+      file_name: 'document.' + ext,
+      language: 'ch',
+      enable_formula: true,
+      enable_table: true,
+    }),
+  );
+  const sent = await fetch(signedURL(ticket.file_url), {
+    method: 'PUT',
+    body: document,
+    redirect: 'error',
+    signal,
+  });
+  if (!sent.ok) throw liteError(sent.status);
+  for (;;) {
+    const status = liteProgress.parse(
+      await liteRequest(encodeURIComponent(ticket.task_id), signal),
+    );
+    if (status.state === 'failed')
+      throw new Error('MinerU 轻量解析未成功，请检查格式或切换到精准版。');
+    if (status.state === 'done') {
+      if (!status.markdown_url) throw new Error('MinerU 未返回 Markdown。');
+      const response = await fetch(signedURL(status.markdown_url), { redirect: 'error', signal });
+      if (!response.ok) throw liteError(response.status);
+      if (!response.body) throw new Error('MinerU 未返回解析内容。');
+      const chunks: Buffer[] = [];
+      let length = 0;
+      for await (const chunk of response.body) {
+        length += chunk.byteLength;
+        if (length > 16 * 1024 * 1024) throw new Error('MinerU 轻量版返回的正文超过 16 MB。');
+        chunks.push(Buffer.from(chunk));
+      }
+      return Buffer.concat(chunks, length).toString('utf8').trim();
+    }
+    await delay(2500, undefined, { signal });
+  }
+}

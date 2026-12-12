@@ -7,7 +7,7 @@ import { app, dialog } from 'electron';
 import { fileTypeFromBlob } from 'file-type';
 import { fromBufferPromise } from 'yauzl';
 import { z } from 'zod';
-import { loadMineruToken } from '../credentials';
+import { mineruSettings, parseLite } from './lite';
 import { extractDocument } from './client';
 
 const lifetime = 7 * 24 * 60 * 60 * 1000;
@@ -93,6 +93,7 @@ async function parseFile(
   blob: Blob,
   signal: AbortSignal,
   confirm: boolean,
+  mode: 'pro' | 'lite',
 ) {
   const ext = extname(path).slice(1).toLowerCase();
   const detected = (await fileTypeFromBlob(blob))?.ext;
@@ -106,7 +107,10 @@ async function parseFile(
       message: '将这份文件上传到 MinerU 解析？',
       detail:
         path +
-        '\n\n将发送整份文件。若正文为空，会自动重试 OCR。结果在本机缓存 7 天，解析内容可供当前对话使用。',
+        (mode === 'lite'
+          ? '\n\n轻量模式会将文档全部内容发送至 MinerU，PDF 逐页上传。公式与表格需核对。'
+          : '\n\n将发送整份文件。若正文为空，会自动重试 OCR。') +
+        '结果在本机缓存 7 天，解析内容可供当前对话使用。',
       buttons: ['取消', '上传并解析'],
       defaultId: 0,
       cancelId: 0,
@@ -115,10 +119,19 @@ async function parseFile(
     if (response !== 1) throw new Error('已取消 MinerU 上传，请改用本地文档读取。');
   }
   signal.throwIfAborted();
-  const settings = loadMineruToken();
+  const settings = mineruSettings();
+  if (settings?.mode !== mode) throw new Error('MinerU 模式已变化，请重试。');
   if (!settings?.enabled) throw new Error('请先在设置中启用 MinerU。');
   const staging = hashDir + '.' + randomUUID();
   try {
+    if (settings.mode === 'lite') {
+      const result = await parseLite(blob, ext, signal);
+      signal.throwIfAborted();
+      await mkdir(staging, { mode: 0o700 });
+      await writeFile(join(staging, 'result.json'), JSON.stringify(result));
+      await rename(staging, hashDir);
+      return result;
+    }
     for (const ocr of [false, true]) {
       const archive = await extractDocument(settings.token, blob, ext, ocr, signal);
       const result = await unpack(archive, staging, hashDir, signal);
@@ -166,7 +179,10 @@ export async function parseMineruDocument(
   const file = await stat(absolute);
   if (!file.isFile() || !file.size) throw new Error('请选择非空文件。');
   if (file.size > 200 * 1024 * 1024) throw new Error('MinerU 每份文档不能超过 200 MB。');
-  if (!loadMineruToken()?.enabled) throw new Error('请先在设置中配置并启用 MinerU。');
+  const settings = mineruSettings();
+  if (!settings?.enabled) throw new Error('请先在设置中配置并启用 MinerU。');
+  if (settings.mode === 'lite' && file.size > 10 * 1024 * 1024)
+    throw new Error('MinerU 轻量版每份文档最多 10 MB，请改用精准版。');
   const blob = await openAsBlob(absolute);
   const hash = createHash('sha256');
   for await (const chunk of blob.stream()) {
@@ -177,7 +193,7 @@ export async function parseMineruDocument(
   if (expectedRevision !== undefined && revision !== expectedRevision)
     throw new Error('来源版本已变化，请重新选择资料。');
   const cache = cacheRoot();
-  const directory = join(cache, revision);
+  const directory = join(cache, settings.mode === 'lite' ? 'lite-' + revision : revision);
   await mkdir(cache, { recursive: true, mode: 0o700 });
   for (const name of await readdir(cache)) {
     const path = join(cache, name);
@@ -197,6 +213,7 @@ export async function parseMineruDocument(
       blob,
       signal ? AbortSignal.any([signal, timeout]) : timeout,
       confirm,
+      settings.mode,
     ).finally(() => parsing.delete(directory));
     parsing.set(directory, work);
   }
