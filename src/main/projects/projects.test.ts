@@ -199,3 +199,28 @@ it('rejects a stale editor save without dropping an artifact registered by an on
     references: latest.references,
   });
 });
+
+it('远程项目以 POSIX 目录关联资料，操作不要求本机命令桥', () => {
+  db.exec(
+    "CREATE TABLE remotes(id TEXT,label TEXT,host TEXT,port INTEGER,key_path TEXT,created_at TEXT);INSERT INTO remotes VALUES ('gpu','实验机','example.invalid',22,NULL,'now');",
+  );
+  vi.mocked(projectLocation).mockReturnValue({
+    kind: 'remote',
+    remoteId: 'gpu',
+    path: '/srv/course',
+  });
+  saveProjectProfile(profile());
+  addProjectReference(id, '远端成果', './build/结果.md', 'deliverable');
+  expect(getProjectsState().projects[0]).toMatchObject({
+    remote: true,
+    remoteLabel: '实验机',
+    references: [{ path: '/srv/course/build/结果.md' }],
+  });
+  expect(() => addProjectReference(id, '越界', '../wrong.md', 'source')).toThrow('目录内');
+  for (const action of ['continue', 'organize', 'review', 'summary'] as const) {
+    const job = prepareProjectAction(id, action);
+    expect(job.prompt).toContain('远端项目目录');
+    expect(job.prompt).toContain('report_job_progress');
+    expect(job.prompt).not.toContain('query_project_workspace');
+  }
+});

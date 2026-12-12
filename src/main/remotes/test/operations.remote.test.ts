@@ -12,6 +12,7 @@ import {
   listRemoteDirectory,
   readRemoteRange,
   remoteGrepTool,
+  remoteLsTool,
   remoteOperations,
   statRemoteFile,
 } from '../operations';
@@ -88,22 +89,15 @@ describe('远程工具（真机）', () => {
     await expect(ops.read.detectImageMimeType('/root/a.ts')).resolves.toBeNull();
   });
 
-  it('ls 的 readdir 与逐条 stat 一致（stat 命中清单缓存）', async () => {
-    const names = await ops.ls.readdir(mangled(root));
-    expect(names).toContain('a b.txt');
-    expect(names).toContain('sub');
-    const fileStat = await ops.ls.stat(mangled(`${root}/a b.txt`));
-    const dirStat = await ops.ls.stat(mangled(`${root}/sub`));
-    expect(fileStat.isDirectory()).toBe(false);
-    expect(dirStat.isDirectory()).toBe(true);
-    expect(await ops.ls.exists(mangled(`${root}/nope`))).toBe(false);
-  });
-
-  it('stat 对未列过的路径仍能回答', async () => {
-    const stat = await ops.ls.stat('/tmp');
-    expect(stat.isDirectory()).toBe(true);
-    await expect(ops.ls.stat('/tmp/dela-not-here-9f3')).rejects.toThrow(/不存在/);
-  });
+  it('ls 返回文件与目录，找不到目录报错', async () => {
+    const tool = await remoteLsTool(root, target);
+    const list = (path: string) =>
+      tool.execute('ls', { path }, undefined, undefined, { cwd: root } as never);
+    const result = await list(mangled(root));
+    expect(result.content[0]).toMatchObject({ text: expect.stringContaining('sub/') });
+    expect(result.content[0]).toMatchObject({ text: expect.stringContaining('a b.txt') });
+    await expect(list('missing')).rejects.toThrow();
+  }, 60_000);
 
   it('find 的 glob 返回相对路径并支持 ** 与 *', async () => {
     const flat = await ops.find.glob('*.txt', mangled(root), { ignore: [], limit: 100 });

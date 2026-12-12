@@ -1,10 +1,11 @@
 /**
- * 远程工具：把 Pi 七个内置工具的执行端换到远端 helper。read/write/edit/bash/ls/find 复用 Pi 的定义、
- * 只注入 operations；grep 在 Pi 内固定 spawn 本地 rg，故保留其 schema 与描述、自写 execute。
+ * 远程工具：把 Pi 七个内置工具的执行端换到远端 helper。read/write/edit/bash/find 复用 Pi 的定义、
+ * 只注入 operations；ls 复用单次目录请求的结果，grep 在 Pi 内固定 spawn 本地 rg，故保留其 schema 与描述、自写 execute。
  * 全部调用只走 helper：helper 不可用时工具直接报错（带原因），不退回一次性 ssh。
  * 关键约束：参数已被宿主 node:path 解析成 Windows 形态（`src/a.ts` → `E:\root\proj\src\a.ts`），
  * 每个路径都必须先过 remotePath 还原。
  */
+import { posix } from 'node:path';
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
 import { loadPi } from '../agent/pi';
 import { helperSession, type HelperLocation, type HelperSession } from './helper';
@@ -78,78 +79,16 @@ export async function remoteFileIndex(
   return (await session(target).glob(path, '**', limit)).files;
 }
 
-/**
- * 上下文镜像路由：镜像里的路径要先翻译回远端路径，再做常规归一化。
- *
- * 远端 skills 与 AGENTS.md 必须落到本地文件，Pi 自己才读得到（`/skill:name` 展开是本地
- * `readFileSync(skill.filePath)`）。于是远端内容镜像到本地，模型拿着镜像路径去 read/bash，
- * 这里把它翻回远端真身。按项目 key 记路由：不同项目的镜像可以并存，最长前缀优先。
- */
-const mirrorRoutes = new Map<string, { mirror: string; remote: string }[]>();
-
-/** 记下一个项目的镜像路由（同 key 覆盖，空数组即撤销）。mirror/remote 都是目录前缀。 */
-export function setContextMirrors(key: string, routes: { mirror: string; remote: string }[]): void {
-  if (routes.length === 0) mirrorRoutes.delete(key);
-  else mirrorRoutes.set(key, routes);
-}
-
+/** 还原 Pi 在 Windows 宿主上改写的路径，同时保留 POSIX 文件名中的反斜杠。 */
 const windowsPath = (value: string) => /^(?:[a-z]:[\\/]|\\)/i.test(value);
-const trimSlash = (value: string) =>
-  (windowsPath(value) ? value.replace(/\\/g, '/') : value).replace(/\/+$/, '');
-
-function throughMirror(value: string): string | null {
-  const normalized = windowsPath(value) ? value.replace(/\\/g, '/') : value;
-  let best: { mirror: string; remote: string } | undefined;
-  for (const routes of mirrorRoutes.values()) {
-    for (const route of routes) {
-      const windows = windowsPath(route.mirror);
-      const prefix = windows ? trimSlash(route.mirror).toLowerCase() : trimSlash(route.mirror);
-      const candidate = windows ? normalized.toLowerCase() : normalized;
-      if (candidate === prefix || candidate.startsWith(`${prefix}/`)) {
-        if (!best || prefix.length > trimSlash(best.mirror).length) best = route;
-      }
-    }
-  }
-  return best
-    ? `${trimSlash(best.remote)}${normalized.slice(trimSlash(best.mirror).length)}`
-    : null;
-}
-
-/** 命令正文里的镜像路径也要翻回远端：模型可能直接 `cat <镜像路径>`。
- *  Windows 镜像兼容两种分隔符及大小写；POSIX 镜像保留大小写和文件名里的反斜杠。 */
-export function mirrorCommandText(command: string): string {
-  const routes = [...mirrorRoutes.values()]
-    .flat()
-    .sort((left, right) => trimSlash(right.mirror).length - trimSlash(left.mirror).length);
-  let result = command;
-  for (const route of routes) {
-    const windows = windowsPath(route.mirror);
-    const separator = windows ? '[\\\\/]' : '/';
-    const prefix = trimSlash(route.mirror)
-      .split('/')
-      .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-      .join(separator);
-    // 尾巴吃到引号或 shell 元字符为止，路径里的空格要一起带上（模型多半会加引号）。
-    result = result.replace(
-      new RegExp(
-        `${prefix}(?=${separator}|[\\s"'|&;()<>]|$)([^"'|&;()<>\\n]*)`,
-        windows ? 'gi' : 'g',
-      ),
-      (_match, tail: string) =>
-        `${trimSlash(route.remote)}${windows ? tail.replace(/\\/g, '/') : tail}`,
-    );
-  }
-  return result;
-}
-
-/** 还原远端 POSIX 路径：翻镜像，撤销 Windows 宿主的盘符/分隔符改写，合并重复斜杠。 */
 export function remotePath(value: string): string {
-  const mapped = throughMirror(value);
-  let path =
-    mapped ?? (windowsPath(value) ? value.replace(/\\/g, '/').replace(/^[A-Za-z]:/, '') : value);
-  path = path.replace(/\/{2,}/g, '/');
-  if (!path.startsWith('/')) path = `/${path}`;
-  return path.length > 1 ? path.replace(/\/+$/, '') || '/' : path;
+  const path = windowsPath(value) ? value.replace(/\\/g, '/').replace(/^[A-Za-z]:/, '') : value;
+  return posix.resolve('/', path);
+}
+
+function toolPath(value: string | undefined, cwd: string): string {
+  const path = (value || '.').replace(/^@/, '');
+  return posix.resolve(remotePath(cwd), windowsPath(path) ? remotePath(path) : path);
 }
 
 const imageMime: Record<string, string> = {
@@ -161,8 +100,6 @@ const imageMime: Record<string, string> = {
   '.bmp': 'image/bmp',
 };
 
-/** 目录清单缓存：ls 工具会在 readdir 之后对每个条目再调一次 stat，用刚拉到的清单回答。 */
-const LISTING_TTL_MS = 10_000;
 /** 单行匹配文本上限（与 Pi 的 grep 一致）。 */
 const GREP_MAX_LINE_LENGTH = 500;
 
@@ -173,17 +110,7 @@ const asTool = (definition: unknown): ToolDefinition => definition as ToolDefini
 const parentOf = (path: string) => path.slice(0, path.lastIndexOf('/')) || '/';
 
 export function remoteOperations(target: RemoteTarget) {
-  const listings = new Map<string, { at: number; directories: Map<string, boolean> }>();
   const remote = () => session(target);
-
-  const cacheListing = (path: string, entries: { name: string; directory: boolean }[]) => {
-    if (listings.size > 64) listings.clear();
-    listings.set(path, {
-      at: Date.now(),
-      directories: new Map(entries.map((entry) => [entry.name, entry.directory])),
-    });
-  };
-
   const statOne = async (path: string) => (await remote().stat([path]))[0];
 
   const read = {
@@ -230,18 +157,14 @@ export function remoteOperations(target: RemoteTarget) {
           .map(([key, value]) => [key, String(value)]),
       );
       const remoteCwd = remotePath(cwd);
-      const result = await remote().exec(
-        // 命令正文里可能直接写着镜像路径（模型从技能的 <location> 抄来的），一并翻回远端。
-        mirrorCommandText(command),
-        {
-          cwd: remoteCwd,
-          signal: options.signal,
-          // Pi 传进来的是秒，helper 收毫秒。
-          timeoutMs: options.timeout ? options.timeout * 1000 : undefined,
-          env: forwarded,
-          onData: options.onData,
-        },
-      );
+      const result = await remote().exec(command, {
+        cwd: remoteCwd,
+        signal: options.signal,
+        // Pi 传进来的是秒，helper 收毫秒。
+        timeoutMs: options.timeout ? options.timeout * 1000 : undefined,
+        env: forwarded,
+        onData: options.onData,
+      });
       if (result.lost > 0)
         options.onData(Buffer.from(`\n[连接中断期间有 ${result.lost} 字节输出未能接回]\n`, 'utf8'));
       // 命令可能建了目录或改了文件（mkdir / git clone / npm install 都走 bash）：
@@ -253,33 +176,9 @@ export function remoteOperations(target: RemoteTarget) {
     },
   };
 
-  const stat = async (absolutePath: string) => {
-    const path = remotePath(absolutePath);
-    const name = path.slice(path.lastIndexOf('/') + 1);
-    const cached = listings.get(parentOf(path));
-    if (cached && Date.now() - cached.at < LISTING_TTL_MS) {
-      const directory = cached.directories.get(name);
-      if (directory !== undefined) return { isDirectory: () => directory };
-    }
-    const found = await statOne(path);
-    if (!found?.exists) throw new Error(`文件不存在：${path}`);
-    return { isDirectory: () => found.directory };
-  };
-
-  const ls = {
+  const find = {
     exists: async (absolutePath: string) =>
       Boolean((await statOne(remotePath(absolutePath)))?.exists),
-    stat,
-    readdir: async (absolutePath: string) => {
-      const path = remotePath(absolutePath);
-      const entries = await remote().list(path);
-      cacheListing(path, entries);
-      return entries.map((entry) => entry.name);
-    },
-  };
-
-  const find = {
-    exists: ls.exists,
     glob: async (
       pattern: string,
       searchPath: string,
@@ -287,7 +186,7 @@ export function remoteOperations(target: RemoteTarget) {
     ) => (await remote().glob(remotePath(searchPath), pattern, options.limit)).files,
   };
 
-  return { read, write, edit: { ...read, writeFile: write.writeFile }, bash, ls, find };
+  return { read, write, edit: { ...read, writeFile: write.writeFile }, bash, find };
 }
 
 /** 远端 grep：helper 的结构化搜索（有 rg 用 rg，没有用 Go 遍历），输出格式照 Pi 的 grep。
@@ -295,9 +194,10 @@ export function remoteOperations(target: RemoteTarget) {
 export async function remoteGrepTool(cwd: string, target: RemoteTarget): Promise<ToolDefinition> {
   const pi = await loadPi();
   const base = pi.createGrepToolDefinition(cwd);
-  return asTool({
-    ...base,
-    execute: async (_toolCallId: string, rawParams: unknown, signal?: AbortSignal) => {
+  return {
+    ...asTool(base),
+    execute: async (_toolCallId, rawParams, signal, _update, ctx) => {
+      signal?.throwIfAborted();
       const params = rawParams as {
         pattern: string;
         path?: string;
@@ -309,7 +209,7 @@ export async function remoteGrepTool(cwd: string, target: RemoteTarget): Promise
       };
       const result = await session(target).search(
         {
-          path: remotePath(params.path && params.path !== '.' ? params.path : cwd),
+          path: toolPath(params.path, ctx?.cwd || cwd),
           pattern: params.pattern,
           glob: params.glob,
           ignoreCase: params.ignoreCase,
@@ -348,7 +248,7 @@ export async function remoteGrepTool(cwd: string, target: RemoteTarget): Promise
       const text = cut ? `${truncated.content}\n\n[输出已截断]` : truncated.content;
       return { content: [{ type: 'text' as const, text }], details: undefined };
     },
-  });
+  };
 }
 
 /** 七个工具的远程版本：名字与内置完全一致，Pi 按名字覆盖内置定义。 */
@@ -361,8 +261,52 @@ export async function remoteTools(cwd: string, target: RemoteTarget): Promise<To
     pi.createWriteToolDefinition(cwd, { operations: operations.write }),
     pi.createEditToolDefinition(cwd, { operations: operations.edit }),
     pi.createBashToolDefinition(cwd, { operations: operations.bash }),
-    pi.createLsToolDefinition(cwd, { operations: operations.ls }),
+    await remoteLsTool(cwd, target),
     pi.createFindToolDefinition(cwd, { operations: operations.find }),
     await remoteGrepTool(cwd, target),
-  ].map(asTool);
+  ]
+    .map(asTool)
+    .map((tool): ToolDefinition => ({
+      ...tool,
+      async execute(id, params, signal, onUpdate, ctx) {
+        // Pi 在调用自定义文件操作前会先用本机的 HOME 展开 ~。
+        const path = (params as { path?: string }).path;
+        if (path && /^@?~(?:\/|$)/.test(path))
+          throw new Error(
+            '请使用远端绝对路径或项目相对路径，不要使用 ~。可用远端 bash 查询 $HOME。',
+          );
+        return tool.execute(id, params, signal, onUpdate, ctx);
+      },
+    }));
+}
+
+export async function remoteLsTool(cwd: string, target: RemoteTarget): Promise<ToolDefinition> {
+  const pi = await loadPi();
+  const base = asTool(pi.createLsToolDefinition(cwd));
+  return {
+    ...base,
+    execute: async (id, rawParams, signal, onUpdate, ctx) => {
+      const params = rawParams as { path?: string; limit?: number };
+      const path = toolPath(params.path, ctx?.cwd || cwd);
+      signal?.throwIfAborted();
+      const entries = await session(target).list(path, signal);
+      const directories = new Map(entries.map((entry) => [entry.name, entry.directory]));
+      const tool = pi.createLsToolDefinition(cwd, {
+        operations: {
+          exists: () => true,
+          stat: (absolute) => ({
+            isDirectory: () => {
+              const normalized = remotePath(absolute);
+              return (
+                normalized === path ||
+                directories.get(normalized.slice(normalized.lastIndexOf('/') + 1)) === true
+              );
+            },
+          }),
+          readdir: () => entries.map((entry) => entry.name),
+        },
+      });
+      return tool.execute(id, { ...params, path }, signal, onUpdate, ctx);
+    },
+  };
 }

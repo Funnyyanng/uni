@@ -219,3 +219,35 @@ it('surfaces tasks awaiting recovery separately from active runs, and filters by
   expect(host.textContent).toContain('财务作业');
   expect(host.textContent).not.toContain('密码学 EX4');
 });
+
+it('远端成果按源项目打开，项目切换连接后不会误开同名路径', async () => {
+  const projectId = '11111111-1111-4111-8111-111111111111';
+  const locate = vi.fn().mockResolvedValue('/srv/demo/results.md');
+  window.dela!.jobs.locateRemoteFile = locate;
+  await act(async () =>
+    root.render(
+      <JobCard
+        job={{
+          ...base,
+          domain: 'project',
+          status: 'completed',
+          projectId,
+          remoteId: 'gpu',
+          remoteLabel: '实验机',
+          outputDirectory: '/srv/demo',
+          files: [{ path: '/srv/demo/results.md', title: '结果' }],
+        }}
+      />,
+    ),
+  );
+  const open = host.querySelector('button[title="/srv/demo/results.md"]') as HTMLButtonElement;
+  await act(async () => open.click());
+  expect(mocks.openDocument).toHaveBeenCalledWith(`${projectId}:/srv/demo/results.md`, {
+    keep: true,
+  });
+  expect(locate).toHaveBeenCalledWith(base.id, '/srv/demo/results.md');
+  locate.mockRejectedValueOnce(new Error('连接已变化'));
+  await act(async () => open.click());
+  expect(mocks.openDocument).toHaveBeenCalledTimes(1);
+  expect(host.textContent).toContain('连接已变化');
+});

@@ -24,7 +24,8 @@ import { parseChatBlocks, stripChatImageTokens } from '../../shared/chat-input';
 import { getDatabase } from '../database';
 import { storageDirectory } from '../storage';
 import { getActiveLlmProvider } from './providers';
-import { openPiSession } from './pi';
+import { openPiSession, refreshRemoteResources } from './pi';
+import { remoteProgressTool } from './remote-progress';
 import { agentEnvironment } from './environment';
 import { remoteProjectOf } from '../workspace/api';
 import { openInVsCode } from '../workspace/project';
@@ -54,6 +55,7 @@ interface SessionRow {
 }
 
 interface Live {
+  remote: boolean;
   session: AgentSession;
   cwd: string;
   /** 当前 Run（ask 进行中）；空闲为 undefined。 */
@@ -220,15 +222,16 @@ async function ensureLive(id: string): Promise<Live> {
   const meta = row(id);
   const cwd = sessionCwd(meta.project_id, meta.cwd);
   const environment = agentEnvironment();
+  const base = { cwd, provider, ...(await environment.sessionOptions(meta.project_id, cwd)) };
+  const remote = Boolean(base.remoteContext);
   const session = await openPiSession({
-    cwd,
+    ...base,
     file: existsSync(meta.file) ? meta.file : undefined,
-    provider,
-    ...(await environment.sessionOptions(meta.project_id, cwd)),
+    customTools: [...(base.customTools ?? []), ...(remote ? [remoteProgressTool(id)] : [])],
   });
   if (session.sessionFile && session.sessionFile !== meta.file)
     getDatabase().prepare('UPDATE sessions SET file=? WHERE id=?').run(session.sessionFile, id);
-  const entry: Live = { session, cwd, unsubscribe: () => {} };
+  const entry: Live = { session, cwd, remote, unsubscribe: () => {} };
   entry.unsubscribe = session.subscribe((event) => onEvent(id, entry, event));
   live.set(id, entry);
   // 绑定会触发扩展的 session_start；扩展可能在里面发可见消息或改标题，所以先登记再绑定。
@@ -791,7 +794,12 @@ export async function askSession(id: string, input: ChatAskInput): Promise<Works
     }
   const attachments = input.attachments.map(readChatAttachment);
   if (!userText && !images.length && !attachments.length) throw new Error('请输入内容或添加文件');
-  if (attachments.some((attachment) => 'path' in attachment) && remoteProjectOf(entry.cwd))
+  const meta0 = row(id);
+  if (
+    attachments.some((attachment) => 'path' in attachment) &&
+    meta0.project_id &&
+    remoteProjectOf(meta0.project_id)
+  )
     throw new Error('文档附件目前只支持本机会话，请切换到随聊或本地项目');
   // @ 引用即路径：只告诉模型路径，读取由模型用 read 自主完成（pull 模型）。
   const sources = input.context.map((key) => ({ key, title: key }));
@@ -834,7 +842,6 @@ export async function askSession(id: string, input: ChatAskInput): Promise<Works
     entry.session.agent.state.messages =
       entry.session.sessionManager.buildSessionContext().messages;
   }
-  const meta0 = row(id);
   if (meta0.title === '新对话')
     getDatabase()
       .prepare('UPDATE sessions SET title=? WHERE id=?')
@@ -865,6 +872,7 @@ export async function askSession(id: string, input: ChatAskInput): Promise<Works
       }
     }
     // 只看本轮新产生的回复：扩展命令可能一条消息都不发，不能拿上一轮的结果来判本轮成败。
+    if (entry.remote && !run.cancelled) await refreshRemoteResources(entry.session);
     const priorCount = entry.session.messages.length;
     if (run.cancelled) status = 'stopped';
     else if (extensionCommand(entry.session, userText))

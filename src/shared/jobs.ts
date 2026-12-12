@@ -50,6 +50,8 @@ export interface ExecutionJob {
   usage: ContextUsageView | null;
   sourceVersions: { sourceId: string; version: string }[];
   outputDirectory?: string;
+  remoteId?: string;
+  remoteLabel?: string;
   createdAt: number;
   startedAt: number | null;
   finishedAt: number | null;
@@ -66,5 +68,6 @@ export interface JobsApi {
   cancel(id: string): Promise<JobState>;
   resume(id: string, response?: string): Promise<JobState>;
   reorder(ids: string[]): Promise<JobState>;
+  locateRemoteFile(id: string, path: string): Promise<string>;
   onUpdate(listener: (state: JobState) => void): () => void;
 }

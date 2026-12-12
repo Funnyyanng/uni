@@ -4,6 +4,11 @@ import type { RunEvent, WorkspaceChat } from '../../shared/session';
 const mock = vi.hoisted(() => ({
   db: null as unknown,
   ask: vi.fn(),
+  location: vi.fn(),
+  remote: vi.fn(),
+  stat: vi.fn(),
+  exec: vi.fn(),
+  locate: vi.fn((_id: string, path: string) => path),
   cancel: vi.fn(),
   fresh: vi.fn(),
   validateScope: vi.fn(),
@@ -18,7 +23,17 @@ vi.mock('electron', () => ({
   ipcMain: { handle: vi.fn() },
 }));
 vi.mock('../database', () => ({ getDatabase: () => mock.db }));
-vi.mock('../workspace/api', () => ({ projectDirectory: () => '/project' }));
+vi.mock('../workspace/api', () => ({
+  projectDirectory: () => '/project',
+  projectLocation: mock.location,
+}));
+vi.mock('../remotes/api', () => ({
+  remoteById: mock.remote,
+  targetOf: (remote: unknown) => remote,
+}));
+vi.mock('../remotes/helper', () => ({
+  helperSession: () => ({ stat: mock.stat, exec: mock.exec }),
+}));
 vi.mock('../learning', () => ({
   refreshLearningSources: async () => {},
   queryLearningRecords: mock.records,
@@ -50,7 +65,7 @@ vi.mock('../todo', () => ({ refreshTodos: mock.fresh }));
 vi.mock('../agent/session', () => ({
   askSession: mock.ask,
   cancelRun: mock.cancel,
-  locateSessionFile: (_id: string, path: string) => path,
+  locateSessionFile: mock.locate,
   markManagedSession: vi.fn(),
   newSession: () => ({ sessionId: '22222222-2222-4222-8222-222222222222', configured: true }),
   openSession: () => ({ sessionId: '22222222-2222-4222-8222-222222222222', configured: true }),
@@ -92,6 +107,12 @@ beforeEach(async () => {
   mock.listeners.clear();
   db = new DatabaseSync(':memory:');
   mock.db = db;
+  mock.location.mockReturnValue({ kind: 'local', path: '/project' });
+  mock.remote.mockReturnValue({ id: 'gpu', label: '实验机', host: 'example.invalid', port: 22 });
+  mock.stat.mockImplementation(async (paths: string[]) =>
+    paths.map((path) => ({ path, exists: true, readable: true, directory: false })),
+  );
+  mock.exec.mockResolvedValue({ code: 0 });
   mock.ask.mockResolvedValue(result);
   mock.validateScope.mockResolvedValue({ valid: true });
   mock.records.mockReturnValue([]);
@@ -622,3 +643,172 @@ it('MinerU 仅处理用户确认的一份文件及版本，重复操作复用任
     resultRefs: [{ kind: 'course-knowledge', courseId: 7 }],
   });
 });
+
+const sshLocation = { kind: 'remote', remoteId: 'gpu', path: '/srv/same' };
+const sessionId = '22222222-2222-4222-8222-222222222222';
+
+it('远程任务绑定项目、会话和连接，登记经远端核验的成果，不查询本机同名路径', async () => {
+  mock.location.mockReturnValue(sshLocation);
+  let finish!: (reply: WorkspaceChat) => void;
+  mock.ask.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const remoteInput = { ...input, action: 'remote', prompt: '验证修复并生成报告' };
+  const job = jobs.enqueueJob(remoteInput);
+  expect(job).toMatchObject({
+    remoteId: 'gpu',
+    remoteLabel: '实验机',
+    outputDirectory: '/srv/same',
+  });
+  expect(job).not.toHaveProperty('remoteDigest');
+  expect(jobs.enqueueJob(remoteInput).id).toBe(job.id);
+  expect(mock.ask.mock.calls[0]?.[1].text).toContain('当前远程项目目录 /srv/same');
+  const { remoteProgressTool } = await import('../agent/remote-progress');
+  const progress = {
+    jobId: job.id,
+    stage: '检查报告',
+    files: [{ path: 'build/检查结果.md', title: '报告' }],
+  };
+  const report = (id: string, path: string) =>
+    remoteProgressTool(id).execute(
+      'progress',
+      { ...progress, files: [{ path, title: '报告' }] },
+      undefined,
+      undefined,
+      {} as never,
+    );
+  expect(() => jobs.reportJobProgress(progress)).toThrow('远端会话');
+  await expect(report('other', 'abc')).rejects.toThrow('当前远端会话');
+  await expect(report(sessionId, '../outside')).rejects.toThrow('项目目录内');
+  await expect(report(sessionId, '/srv/same2/other')).rejects.toThrow('项目目录内');
+  expect(mock.stat).not.toHaveBeenCalled();
+  mock.stat.mockResolvedValueOnce([{ exists: false }]);
+  await expect(report(sessionId, 'missing')).rejects.toThrow('不存在');
+  mock.exec.mockResolvedValueOnce({ code: 1 });
+  await expect(report(sessionId, 'symlink')).rejects.toThrow('符号链接');
+  await expect(report(sessionId, 'build/检查结果.md')).resolves.toMatchObject({
+    details: { saved: true },
+  });
+  expect(mock.stat).toHaveBeenLastCalledWith(['/srv/same/build/检查结果.md'], undefined);
+  finish(result);
+  await idle();
+  expect(jobs.getJobState().jobs[0]).toMatchObject({
+    status: 'completed',
+    files: [{ path: '/srv/same/build/检查结果.md', title: '报告' }],
+  });
+  expect(mock.locate).not.toHaveBeenCalled();
+  await expect(report(sessionId, 'changed')).rejects.toThrow('当前远端会话');
+  const path = '/srv/same/build/检查结果.md';
+  expect(mock.stat).toHaveBeenLastCalledWith([path], expect.any(AbortSignal));
+  await expect(jobs.locateRemoteJobFile(job.id, path)).resolves.toBe(path);
+  await expect(jobs.locateRemoteJobFile(job.id, '/srv/same/private')).rejects.toThrow('未登记');
+  mock.remote.mockReturnValue({ host: 'different.invalid', port: 22, label: '实验机' });
+  const statCalls = mock.stat.mock.calls.length;
+  await expect(jobs.locateRemoteJobFile(job.id, path)).rejects.toThrow('连接已变化');
+  expect(mock.stat).toHaveBeenCalledTimes(statCalls);
+});
+
+it('等待队列和恢复入口都拒绝同路径更换主机、改目录或远程切换为本机', async () => {
+  mock.location.mockReturnValue(sshLocation);
+  let finish!: (reply: WorkspaceChat) => void;
+  mock.ask.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const first = jobs.enqueueJob(input);
+  const second = jobs.enqueueJob({ ...input, objectKey: 'two' });
+  jobs.cancelJob(first.id);
+  mock.remote.mockReturnValue({ host: 'different.invalid', label: '实验机', port: 22 });
+  finish(result);
+  await vi.waitFor(() =>
+    expect(jobs.getJobState().jobs.find((job) => job.id === second.id)?.status).toBe('failed'),
+  );
+  expect(mock.ask).toHaveBeenCalledTimes(1);
+  expect(jobs.getJobState().jobs.find((job) => job.id === second.id)).toMatchObject({
+    status: 'failed',
+    error: expect.stringContaining('连接已变化'),
+  });
+  expect(() => jobs.resumeJob(first.id)).toThrow('连接已变化');
+  mock.remote.mockReturnValue({ host: 'example.invalid', label: '新名称', port: 22 });
+  for (const next of [
+    { ...sshLocation, remoteId: 'other' },
+    { ...sshLocation, path: '/srv/new' },
+    { kind: 'local', path: '/srv/same' },
+  ]) {
+    mock.location.mockReturnValue(next);
+    expect(() => jobs.resumeJob(first.id)).toThrow('连接已变化');
+  }
+  mock.location.mockReturnValue(sshLocation);
+  jobs.resumeJob(first.id);
+  await idle();
+  expect(mock.ask).toHaveBeenCalledTimes(2);
+});
+
+it('核验期间停止任务，迟到的远程成果不能重新写回', async () => {
+  mock.location.mockReturnValue(sshLocation);
+  let finish!: (reply: WorkspaceChat) => void;
+  mock.ask.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const job = jobs.enqueueJob(input);
+  mock.exec.mockImplementationOnce(async () => {
+    jobs.cancelJob(job.id);
+    return { code: 0 };
+  });
+  await expect(
+    jobs.reportRemoteJobProgress(sessionId, {
+      jobId: job.id,
+      stage: 'late',
+      files: [{ title: '结果', path: 'result.md' }],
+    }),
+  ).rejects.toThrow('当前远端会话');
+  finish(result);
+  await idle();
+  expect(jobs.getJobState().jobs[0]).toMatchObject({ status: 'stopped', files: [] });
+});
+
+it.each(['removed', 'cancelled', 'moved'] as const)(
+  '恢复后复核旧成果，处理 %s',
+  async (scenario) => {
+    mock.location.mockReturnValue(sshLocation);
+    mock.ask.mockImplementationOnce(async () => {
+      const job = jobs.getJobState().jobs[0]!;
+      await jobs.reportRemoteJobProgress(sessionId, {
+        jobId: job.id,
+        stage: '已写入',
+        question: '确认结果？',
+        files: [{ path: 'result.md', title: '结果' }],
+      });
+      return result;
+    });
+    const job = jobs.enqueueJob(input);
+    await idle();
+    expect(jobs.getJobState().jobs[0]?.status).toBe('needs_input');
+    mock.stat.mockImplementationOnce(async ([path]: string[]) => {
+      if (scenario === 'removed') return [{ path, exists: false }];
+      if (scenario === 'cancelled') jobs.cancelJob(job.id);
+      else mock.location.mockReturnValue({ ...sshLocation, path: '/srv/changed' });
+      return [{ path, exists: true, readable: true, directory: false }];
+    });
+    jobs.resumeJob(job.id, '继续');
+    await idle();
+    expect(mock.stat).toHaveBeenCalledTimes(2);
+    const outcome = jobs.getJobState().jobs[0];
+    if (scenario === 'cancelled') expect(outcome?.status).toBe('stopped');
+    else
+      expect(outcome).toMatchObject({
+        status: 'failed',
+        files: [],
+        error: expect.stringContaining(scenario === 'removed' ? '不存在' : '连接已变化'),
+      });
+    expect(mock.locate).not.toHaveBeenCalled();
+  },
+);

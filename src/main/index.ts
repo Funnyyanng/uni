@@ -222,7 +222,7 @@ app
     registerAgentIpc();
     registerWorkspaceIpc(subscribeChat, invalidateSessions);
     registerTerminalIpc();
-    registerRemoteIpc();
+    registerRemoteIpc(invalidateSessions);
     registerSearchIpc();
     registerNotificationsIpc();
     registerTodoIpc();

@@ -1,12 +1,14 @@
-// 远程工具的离线回归：路径还原与镜像翻译。工具真的落到远端的判断需要真机，
-// 在 operations.remote.test.ts，由 pnpm test:remote 运行。
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('electron', () => ({
   app: { isPackaged: false, getAppPath: () => process.cwd(), getPath: () => process.cwd() },
 }));
 
-import { mirrorCommandText, remotePath, setContextMirrors } from '../operations';
+const backend = vi.hoisted(() => ({ search: vi.fn(), list: vi.fn(), stat: vi.fn() }));
+vi.mock('../helper', () => ({ helperSession: () => backend }));
+vi.mock('../watch', () => ({ syncRemoteWatch: () => {} }));
+
+import { remotePath, remoteGrepTool, remoteLsTool, remoteTools } from '../operations';
 
 describe('remotePath', () => {
   it('还原被 node:path 改写过的远端路径', () => {
@@ -19,86 +21,64 @@ describe('remotePath', () => {
     expect(remotePath('//root//a')).toBe('/root/a');
   });
 
-  it('镜像路径翻回远端真身，普通远端路径不受影响', () => {
-    const mirror = 'C:\\Users\\me\\AppData\\Roaming\\dela\\remote-context\\r1\\p1';
-    setContextMirrors('r1:p1', [
-      { mirror: `${mirror}\\repo`, remote: '/root/proj' },
-      { mirror: `${mirror}\\home`, remote: '/root' },
-    ]);
-    try {
-      // 模型从技能的 <location> 里拿到的是镜像路径
-      expect(remotePath(`${mirror}\\repo\\.agents\\skills\\lint\\SKILL.md`)).toBe(
-        '/root/proj/.agents/skills/lint/SKILL.md',
-      );
-      // 大小写与混合分隔符都要认（Windows 盘符大小写不定）
-      expect(remotePath(`${mirror.toLowerCase()}/home/.dela/skills/x/SKILL.md`)).toBe(
-        '/root/.dela/skills/x/SKILL.md',
-      );
-      expect(remotePath(`${mirror}\\repo`)).toBe('/root/proj');
-      // 远端绝对路径、被改写的相对路径都照旧
-      expect(remotePath('/tmp/x')).toBe('/tmp/x');
-      expect(remotePath('E:\\root\\proj\\src\\a.ts')).toBe('/root/proj/src/a.ts');
-    } finally {
-      setContextMirrors('r1:p1', []);
-    }
-    expect(remotePath(`${mirror}\\repo\\.agents\\skills\\lint\\SKILL.md`)).toBe(
-      '/Users/me/AppData/Roaming/dela/remote-context/r1/p1/repo/.agents/skills/lint/SKILL.md',
-    );
-  });
-
-  it('多个项目并存时取最长前缀', () => {
-    setContextMirrors('a', [{ mirror: 'C:\\mirror\\p', remote: '/srv/p' }]);
-    setContextMirrors('b', [{ mirror: 'C:\\mirror\\p\\sub', remote: '/srv/deep' }]);
-    try {
-      expect(remotePath('C:\\mirror\\p\\sub\\x.md')).toBe('/srv/deep/x.md');
-      expect(remotePath('C:\\mirror\\p\\y.md')).toBe('/srv/p/y.md');
-    } finally {
-      setContextMirrors('a', []);
-      setContextMirrors('b', []);
-    }
-  });
-
-  it('POSIX 镜像区分大小写，保留目录和文件名里的反斜杠', () => {
-    const mirror = '/Users/me/课程\\资料/repo';
-    setContextMirrors('mac', [{ mirror, remote: '/srv/Project' }]);
-    try {
-      expect(remotePath(`${mirror}/读\\我.md`)).toBe('/srv/Project/读\\我.md');
-      expect(remotePath(mirror)).toBe('/srv/Project');
-      expect(remotePath(`${mirror.toLowerCase()}/SKILL.md`)).toBe(
-        `${mirror.toLowerCase()}/SKILL.md`,
-      );
-      expect(remotePath(`${mirror}-other/SKILL.md`)).toBe(`${mirror}-other/SKILL.md`);
-      expect(remotePath('/srv/Project/读\\我.md')).toBe('/srv/Project/读\\我.md');
-    } finally {
-      setContextMirrors('mac', []);
-    }
+  it('保留 POSIX 文件名中的反斜杠', () => {
+    expect(remotePath('/root/读\\我.md')).toBe('/root/读\\我.md');
   });
 });
 
-describe('mirrorCommandText', () => {
-  it('Mac 镜像按原样匹配，不改同名异大小写或前缀相似的其他目录', () => {
-    const mirror = '/Users/me/课程\\资料/repo';
-    setContextMirrors('mac', [{ mirror, remote: '/srv/Project' }]);
-    try {
-      expect(mirrorCommandText(`cat '${mirror}/读\\我.md'`)).toBe("cat '/srv/Project/读\\我.md'");
-      expect(mirrorCommandText(`cd '${mirror}' && pwd`)).toBe("cd '/srv/Project' && pwd");
-      const other = `cat '${mirror.toLowerCase()}/SKILL.md' '${mirror}-other/SKILL.md'`;
-      expect(mirrorCommandText(other)).toBe(other);
-    } finally {
-      setContextMirrors('mac', []);
-    }
-  });
+const target = { host: 'unused', keyPath: null };
+const ctx = { cwd: '/srv/course/revision' } as never;
 
-  it('Windows 镜像仍兼容大小写及混合分隔符，不匹配前缀相似的其他目录', () => {
-    setContextMirrors('win', [{ mirror: 'C:\\Users\\me\\repo', remote: '/srv/project' }]);
-    try {
-      expect(mirrorCommandText("cat 'c:/users/ME/repo\\skills\\SKILL.md'")).toBe(
-        "cat '/srv/project/skills/SKILL.md'",
+describe('远端工具', () => {
+  it('远端文件工具不会把 ~ 展开为本机用户目录', async () => {
+    const tools = await remoteTools('/srv/course', target);
+    for (const tool of tools.filter((tool) => tool.name !== 'bash'))
+      await expect(
+        tool.execute('test', { path: '~/file.md' }, undefined, undefined, ctx),
+      ).rejects.toThrow('远端绝对路径');
+  });
+  it('grep 的相对路径以工具当前工作目录为准，保持文件名中的反斜杠', async () => {
+    const grep = await remoteGrepTool('/srv/course', target);
+    backend.search.mockResolvedValue({ matches: [] });
+    for (const [path, expected] of [
+      ['@src/../课件', '/srv/course/revision/课件'],
+      ['.', '/srv/course/revision'],
+      ['../data', '/srv/course/data'],
+      ['/tmp/a\\b', '/tmp/a\\b'],
+      ['C:\\srv\\docs', '/srv/docs'],
+    ]) {
+      await grep.execute('g', { pattern: 'lecture', path }, undefined, undefined, ctx);
+      expect(backend.search).toHaveBeenLastCalledWith(
+        expect.objectContaining({ path: expected }),
+        undefined,
       );
-      const other = "cat 'C:/Users/me/repo-other/SKILL.md'";
-      expect(mirrorCommandText(other)).toBe(other);
-    } finally {
-      setContextMirrors('win', []);
     }
+  }, 60_000);
+
+  it('ls 一次请求列出目录，不按条目请求 stat，不缓存上次状态', async () => {
+    const list = await remoteLsTool('/srv/course', target);
+    backend.list
+      .mockResolvedValueOnce([
+        { name: '实验', directory: true },
+        { name: '第 1 章.md', directory: false },
+      ])
+      .mockResolvedValueOnce([{ name: '实验', directory: false }]);
+    const run = () => list.execute('l', { path: '../资料' }, undefined, undefined, ctx);
+    expect((await run()).content[0]).toEqual({
+      type: 'text',
+      text: expect.stringContaining('实验/'),
+    });
+    expect(backend.list).toHaveBeenCalledExactlyOnceWith('/srv/course/资料', undefined);
+    expect((await run()).content[0]).toEqual({ type: 'text', text: '实验' });
+    expect(backend.stat).not.toHaveBeenCalled();
+  }, 60_000);
+
+  it('取消后不向服务器发送请求', async () => {
+    backend.search.mockClear();
+    const grep = await remoteGrepTool('/srv/course', target);
+    await expect(
+      grep.execute('g', { pattern: 'abc' }, AbortSignal.abort(), undefined, ctx),
+    ).rejects.toThrow();
+    expect(backend.search).not.toHaveBeenCalled();
   });
 });

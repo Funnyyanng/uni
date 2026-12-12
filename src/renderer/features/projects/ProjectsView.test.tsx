@@ -141,3 +141,33 @@ it('keeps the original revision while editing and preserves the draft after a co
   );
   expect(host.textContent).toContain('后台成果');
 });
+
+it('远程项目展示连接与远端任务框，直接入队并隐藏本地 Git 同步', async () => {
+  vi.mocked(window.dela!.projects.getState).mockResolvedValue({
+    projects: [{ ...project, remote: true, remoteLabel: '实验机' }],
+  });
+  await act(async () => root.render(<ProjectsView />));
+  expect(host.textContent).toContain('SSH · 实验机');
+  expect(host.querySelector('[aria-label="项目 Git 同步"]')).toBeNull();
+  const request = host.querySelector('textarea[aria-label="远程任务要求"]') as HTMLTextAreaElement;
+  const start = host.querySelector('form[aria-label="远程 Agent"] button') as HTMLButtonElement;
+  expect(start.disabled).toBe(true);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(
+      request,
+      '测试并写出报告',
+    );
+    request.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => start.click());
+  expect(enqueue).toHaveBeenCalledWith(
+    expect.objectContaining({
+      projectId: project.projectId,
+      domain: 'project',
+      action: 'remote',
+      prompt: '测试并写出报告',
+    }),
+  );
+  expect(request.value).toBe('');
+  expect(host.textContent).toContain('远程任务已加入任务中心');
+});

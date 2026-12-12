@@ -39,15 +39,24 @@ async function pickKeyFile(): Promise<string | null> {
   return result.canceled ? null : (result.filePaths[0] ?? null);
 }
 
-export function registerRemoteIpc() {
+export function registerRemoteIpc(invalidateSessions?: () => void) {
   const handle = (name: string, fn: (...args: unknown[]) => unknown) =>
     ipcMain.handle(`remotes:${name}`, (event, ...args) => {
       checkWorkspaceSender(event);
       return fn(...args);
     });
   handle('list', () => listRemotes());
-  handle('save', (draft) => saveRemote(saveInputSchema.parse(draft)));
-  handle('remove', (id) => removeRemote(remoteIdSchema.parse(id)));
+  handle('save', (draft) => {
+    const data = saveInputSchema.parse(draft);
+    const saved = saveRemote(data);
+    if (data.id) invalidateSessions?.();
+    return saved;
+  });
+  handle('remove', (id) => {
+    const result = removeRemote(remoteIdSchema.parse(id));
+    invalidateSessions?.();
+    return result;
+  });
   handle('probe', (draft) => probeConnection(remoteDraftSchema.parse(draft)));
   handle('browse', (draft, path) =>
     browseRemote(

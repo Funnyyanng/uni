@@ -1,209 +1,157 @@
-/**
- * 远端上下文镜像：远端 AGENTS.md 与三处 skills 落到本地，Pi 才读得到——Pi 的 skills 只认本地文件
- * （写进系统提示的是 `filePath`，`/skill:name` 展开是本地 `readFileSync`），镜像路径再由 `remotePath` 翻回远端。
- * AGENTS.md 不镜像，内容经 `agentsFilesOverride` 直接交给 Pi、`path` 写远端路径；同步只跑一次远端脚本，
- * 不做全量仓库镜像，也不监听远端变化。
- */
-import { app } from 'electron';
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
+import type { Skill } from '@earendil-works/pi-coding-agent';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join, posix, relative } from 'node:path';
+import { loadPi } from '../agent/pi';
 import { helperSession } from './helper';
-import { remoteOperations, setContextMirrors, writeRemoteFile } from './operations';
+import { writeRemoteFile } from './operations';
 import { shellQuote, type RemoteTarget } from './transport';
 
-/** Pi 认的上下文文件名，顺序即优先级（与 resource-loader 的候选一致）。 */
-const CONTEXT_FILE_NAMES = [
-  'AGENTS.override.md',
-  'AGENTS.md',
-  'AGENTS.MD',
-  'CLAUDE.md',
-  'CLAUDE.MD',
-];
-
-/** 仓库内两处 skills（优先级从高到低）与服务器主目录下的一处。 */
-const REPO_SKILL_DIRS = ['.agents/skills', '.dela/skills'];
-const HOME_SKILL_DIR = '.dela/skills';
-
-/** 单个镜像文件的上限：skill 不该带大文件，超限的直接跳过（find 里过滤，不占传输）。 */
-const MIRROR_FILE_LIMIT = '1048576c';
-/** 同步一次的总超时（秒）：取回的是纯文本，正常远小于它；卡住就走降级（没有远端 skills）。 */
-const SYNC_TIMEOUT_SECONDS = 30;
-
-const HOME_MARK = '@@HOME';
-const SKILLS_MARK = '@@SKILLS';
-const AGENTS_MARK = '@@AGENTS';
-const END_MARK = '@@END';
-
-interface Record {
-  path: string;
-  content: Buffer;
-}
-
-/** 一次 ssh 取回全部内容：NUL 分隔的「路径 + base64 正文」记录，用标记分段。
- *  NUL 不会出现在路径与 base64 里，所以空文件也能正确解析。 */
-function mirrorScript(home: string, remoteDir: string, ancestors: string[]): string {
-  const sections: string[] = [`printf '${HOME_MARK}\\0%s\\0' "$HOME"`];
-
-  const skillSections: { label: string; dir: string }[] = [
-    ...REPO_SKILL_DIRS.map((name) => ({ label: `repo:${name}`, dir: `${remoteDir}/${name}` })),
-    { label: `home:${HOME_SKILL_DIR}`, dir: `${home}/${HOME_SKILL_DIR}` },
-  ];
-  for (const { label, dir } of skillSections) {
-    sections.push(
-      `printf '${SKILLS_MARK}\\0%s\\0' ${shellQuote(label)}`,
-      `if [ -d ${shellQuote(dir)} ]; then (cd ${shellQuote(dir)} && find . -type f -size -${MIRROR_FILE_LIMIT} -not -path './.git/*' | LC_ALL=C sort | while IFS= read -r f; do printf '%s\\0' "$f"; base64 < "$f" | tr -d '\\n'; printf '\\0'; done); fi`,
-      `printf '${END_MARK}\\0'`,
-    );
-  }
-
-  sections.push(`printf '${AGENTS_MARK}\\0'`);
-  const names = CONTEXT_FILE_NAMES.map((name) => shellQuote(name)).join(' ');
-  for (const dir of ancestors) {
-    sections.push(
-      `_p=""; for _f in ${names}; do if [ -f ${shellQuote(dir)}/"$_f" ]; then _p=${shellQuote(dir)}/"$_f"; break; fi; done`,
-      `if [ -n "$_p" ]; then printf '%s\\0' "$_p"; base64 < "$_p" | tr -d '\\n'; printf '\\0'; fi`,
-    );
-  }
-  return sections.join('\n');
-}
-
-/** 远端 cwd 的祖先目录，从根往下（与 Pi 的注入顺序一致）。 */
-function ancestorsOf(remoteDir: string): string[] {
-  const parts = remoteDir.split('/').filter(Boolean);
-  const dirs = ['/'];
-  let current = '';
-  for (const part of parts) {
-    current += `/${part}`;
-    dirs.push(current);
-  }
-  return dirs;
-}
-
-function parseRecords(stdout: Buffer): {
-  home: string | null;
-  skills: Map<string, Record[]>;
-  agentsFiles: { path: string; content: string }[];
-} {
-  const tokens = stdout.toString('utf8').split('\0');
-  const skills = new Map<string, Record[]>();
-  const agentsFiles: { path: string; content: string }[] = [];
-  let home: string | null = null;
-  let index = 0;
-  while (index < tokens.length) {
-    const token = tokens[index]!;
-    index += 1;
-    if (token === HOME_MARK) {
-      home = tokens[index] ?? null;
-      index += 1;
-    } else if (token === SKILLS_MARK) {
-      const label = tokens[index] ?? '';
-      index += 1;
-      const records: Record[] = [];
-      while (index + 1 < tokens.length && !tokens[index]!.startsWith('@@')) {
-        records.push({ path: tokens[index]!, content: Buffer.from(tokens[index + 1]!, 'base64') });
-        index += 2;
-      }
-      skills.set(label, records);
-    } else if (token === AGENTS_MARK) {
-      while (index + 1 < tokens.length && !tokens[index]!.startsWith('@@')) {
-        agentsFiles.push({
-          path: tokens[index]!,
-          // Pi 读本地文件时会去 BOM，这里保持一致，免得远端文件头多一个看不见的字符。
-          content: Buffer.from(tokens[index + 1]!, 'base64')
-            .toString('utf8')
-            .replace(/^\uFEFF/, ''),
-        });
-        index += 2;
-      }
-    }
-  }
-  return { home, skills, agentsFiles };
-}
-
-/** 镜像根：每个远端项目一份，路径稳定（同一项目的旧会话与新会话看到同一批镜像路径）。
- *  项目 id 可能是「远端条目 id」这类带 `/` `:` 的字符串，只留安全字符再当目录名。 */
-export function contextMirrorRoot(remoteId: string, projectId: string): string {
-  const safe = projectId.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 100);
-  return join(app.getPath('userData'), 'remote-context', remoteId, safe);
-}
-
-function writeMirror(dir: string, records: Record[]): string | null {
-  rmSync(dir, { recursive: true, force: true });
-  if (records.length === 0) return null;
-  for (const record of records) {
-    const target = join(dir, record.path.replace(/^\.\//, ''));
-    mkdirSync(dirname(target), { recursive: true });
-    writeFileSync(target, record.content);
-  }
-  return dir;
-}
-
-export interface RemoteContext {
-  /** 可交给 Pi 的 skill 目录（镜像里真实存在的那些）。 */
-  skillPaths: string[];
-  /** 远端 AGENTS.md：内容给 Pi，path 写远端路径。 */
-  agentsFiles: { path: string; content: string }[];
-}
-
-/**
- * 同步一个远端项目的上下文。失败不抛：没有远端 skills/AGENTS.md 只是少了上下文，
- * 不该让会话打不开——调用方拿到空结果即可。
- */
-export async function syncRemoteContext(input: {
+interface RemoteContextInput {
   target: RemoteTarget;
-  /** 镜像路由 key，例如 `<remoteId>:<projectId>`。 */
-  key: string;
-  remoteId: string;
-  projectId: string;
   remoteDir: string;
-  /** 已知的远端主目录；缺省时用远端 `$HOME`。 */
-  home?: string | null;
-}): Promise<RemoteContext> {
-  const mirrorRoot = contextMirrorRoot(input.remoteId, input.projectId);
-  const empty: RemoteContext = { skillPaths: [], agentsFiles: [] };
-  try {
-    const { exec } = remoteOperations(input.target).bash;
-    const script = mirrorScript(
-      input.home ?? '$HOME',
-      input.remoteDir,
-      ancestorsOf(input.remoteDir),
-    );
-    const chunks: Buffer[] = [];
-    const result = await exec(script, '/', {
-      onData: (chunk) => chunks.push(chunk),
-      timeout: SYNC_TIMEOUT_SECONDS,
-    });
-    if (result.exitCode !== 0)
-      throw new Error(
-        `镜像脚本退出码 ${String(result.exitCode)}：${Buffer.concat(chunks).toString('utf8').slice(0, 200)}`,
-      );
-    const { home, skills, agentsFiles } = parseRecords(Buffer.concat(chunks));
-    const homeDir = input.home ?? home;
-    if (!homeDir?.startsWith('/')) throw new Error('未能确定远端主目录');
-
-    const skillPaths: string[] = [];
-    for (const name of REPO_SKILL_DIRS) {
-      const dir = writeMirror(join(mirrorRoot, 'repo', name), skills.get(`repo:${name}`) ?? []);
-      if (dir) skillPaths.push(dir);
-    }
-    const homeSkills = writeMirror(
-      join(mirrorRoot, 'home', HOME_SKILL_DIR),
-      skills.get(`home:${HOME_SKILL_DIR}`) ?? [],
-    );
-    if (homeSkills) skillPaths.push(homeSkills);
-
-    setContextMirrors(input.key, [
-      { mirror: join(mirrorRoot, 'repo'), remote: input.remoteDir },
-      { mirror: join(mirrorRoot, 'home'), remote: homeDir },
-    ]);
-    return { skillPaths, agentsFiles };
-  } catch (error) {
-    console.warn('[remotes] 远端上下文镜像失败，本次会话不带远端 skills/AGENTS.md', error);
-    setContextMirrors(input.key, []);
-    return empty;
-  }
+  home?: string;
 }
 
+export interface RemoteResources {
+  skills: Skill[];
+  agentsFiles: { path: string; content: string }[];
+}
+
+const START = 'UNI_CONTEXT_V1';
+const END = 'UNI_CONTEXT_END';
+
+// 沿用已发布的 helper，只取技能声明与项目说明；技能正文及其附件留在远端。
+function contextScript({ remoteDir, home }: RemoteContextInput) {
+  const ancestors: string[] = [];
+  for (let path = posix.resolve('/', remoteDir); ; path = posix.dirname(path)) {
+    ancestors.unshift(path);
+    if (path === '/') break;
+  }
+  return `# Uni · 刷新远端技能声明与项目说明
+set -eo pipefail
+shopt -s nullglob
+export LC_ALL=C
+project=${shellQuote(remoteDir)}
+home=${home ? shellQuote(home) : '"$HOME"'}
+printf '\\0${START}\\0'
+header() {
+  local file="$1"
+  [[ -f "$file" && ! -L "$file" ]] || return 0
+  printf 'skill\\0%s\\0' "$file"
+  awk 'NR==1 { sub(/^\\357\\273\\277/, "") }
+       { sub(/\\r$/, ""); size+=length($0)+1; if(size>1048576) exit 1 }
+       NR==1 && $0!="---" {exit}
+       {header=header $0 "\\n"}
+       NR>1 && $0=="---" {printf "%s", header; exit}' "$file" | base64 | tr -d '\\n'
+  printf '\\0'
+}
+skills() {
+  local path="$1" child
+  [[ -d "$path" && ! -L "$path" ]] || return 0
+  if [[ -f "$path/SKILL.md" ]]; then
+    header "$path/SKILL.md"
+    return
+  fi
+  for child in "$path"/*; do
+    if [[ -d "$child" && "$child" != */node_modules ]]; then
+      skills "$child" nested
+    elif [[ "$2" == root && "$child" == *.md ]]; then
+      header "$child"
+    fi
+  done
+}
+for dir in "$project/.agents/skills" "$project/.dela/skills" "$home/.dela/skills" "$home/.agents/skills"; do
+  skills "$dir" root
+done
+for dir in ${ancestors.map((path) => shellQuote(path === '/' ? '' : path)).join(' ')}; do
+  for name in AGENTS.override.md AGENTS.md AGENTS.MD CLAUDE.md CLAUDE.MD; do
+    file="$dir/$name"
+    if [[ -f "$file" && ! -L "$file" ]]; then
+      printf 'agents\\0%s\\0' "$file"
+      base64 < "$file" | tr -d '\\n'
+      printf '\\0'
+      break
+    fi
+  done
+done
+printf '${END}\\0'
+`;
+}
+
+export function remoteResourceContext(input: RemoteContextInput): () => Promise<RemoteResources> {
+  const script = contextScript(input);
+  return async () => {
+    const chunks: Buffer[] = [];
+    let received = 0;
+    const limit = 8 * 1024 * 1024;
+    const controller = new AbortController();
+    const result = await helperSession(input.target).exec(script, {
+      cwd: input.remoteDir,
+      timeoutMs: 30_000,
+      signal: controller.signal,
+      onData: (chunk) => {
+        received += chunk.length;
+        if (received > limit) controller.abort();
+        else chunks.push(chunk);
+      },
+    });
+    if (received > limit) throw new Error('远端技能声明或项目说明过大，请精简后重试。');
+    const records = Buffer.concat(chunks).toString('utf8').split('\0');
+    const start = records.indexOf(START);
+    if (
+      result.code !== 0 ||
+      result.lost ||
+      start < 0 ||
+      records.at(-2) !== END ||
+      (records.length - start - 3) % 3 !== 0
+    )
+      throw new Error('无法更新远端项目说明与技能，请检查连接和目录权限后重试。');
+    const pi = await loadPi();
+    const skills = new Map<string, Skill>();
+    const agentsFiles: { path: string; content: string }[] = [];
+    for (let i = start + 1; i < records.length - 2; i += 3) {
+      const path = records[i + 1]!;
+      if (!posix.isAbsolute(path) || (records[i] !== 'skill' && records[i] !== 'agents'))
+        throw new Error('远端项目说明与技能返回格式异常，请检查远端终端配置。');
+      const content = Buffer.from(records[i + 2]!, 'base64')
+        .toString('utf8')
+        .replace(/^\uFEFF/, '');
+      if (records[i] === 'agents') {
+        agentsFiles.push({ path, content });
+        continue;
+      }
+      if (!content.endsWith('---\n')) continue;
+      try {
+        const { frontmatter } = pi.parseFrontmatter<Record<string, unknown>>(content);
+        if (typeof frontmatter.description !== 'string' || !frontmatter.description.trim())
+          continue;
+        const baseDir = posix.dirname(path);
+        const name =
+          typeof frontmatter.name === 'string' && frontmatter.name.trim()
+            ? frontmatter.name.trim()
+            : posix.basename(baseDir);
+        if (skills.has(name)) continue;
+        skills.set(name, {
+          name,
+          description: frontmatter.description,
+          filePath: path,
+          baseDir,
+          disableModelInvocation: frontmatter['disable-model-invocation'] === true,
+          sourceInfo: {
+            path,
+            source: 'remote',
+            scope: path.startsWith(input.remoteDir.replace(/\/+$/, '') + '/') ? 'project' : 'user',
+            origin: 'top-level',
+            baseDir,
+          },
+        });
+      } catch {
+        console.warn('[remotes] 无法解析技能文件头：' + path);
+      }
+    }
+    return { skills: [...skills.values()], agentsFiles };
+  };
+}
 /** 本地技能目录里的文件（相对目录）：软链接不跟随，避免把仓库外的东西一起带走。 */
 function skillFiles(dir: string): string[] {
   return readdirSync(dir, { recursive: true, withFileTypes: true })
@@ -223,7 +171,7 @@ export async function uploadSkillToRemote(input: {
   remoteDir: string;
   overwrite: boolean;
 }): Promise<{ path: string; files: number }> {
-  const destination = `${input.remoteDir}/${REPO_SKILL_DIRS[1]}/${input.name}`;
+  const destination = `${input.remoteDir}/.dela/skills/${input.name}`;
   if (!input.overwrite && (await helperSession(input.target).stat([destination]))[0]?.exists)
     throw new Error(`远端已存在：${destination}`);
 

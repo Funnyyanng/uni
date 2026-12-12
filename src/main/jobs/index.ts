@@ -6,7 +6,8 @@ import { progressSchema } from './schema';
 export { progressSchema } from './schema';
 import { getDatabase } from '../database';
 import { checkWorkspaceSender } from '../ipc';
-import { projectDirectory } from '../workspace/api';
+import { projectDirectory, projectLocation } from '../workspace/api';
+import { checkedRemoteFiles, remoteJobIdentity } from '../remotes/job-files';
 import { workspacePathAffected } from '../../shared/workspace';
 import { getLearningState, queryLearningRecords, refreshLearningSources } from '../learning';
 import { compileCourseKnowledge, indexMineruPdf } from '../learning/knowledge';
@@ -50,6 +51,7 @@ const inputSchema = z
   })
   .strict();
 interface StoredJob extends ExecutionJob {
+  remoteDigest?: string;
   input: JobInput;
   key: string;
   response?: string;
@@ -83,11 +85,14 @@ function save(job: StoredJob) {
     .run(job.id, JSON.stringify(job));
 }
 function publicJob({
+  remoteDigest: _remoteDigest,
   input: _input,
   key: _key,
   response: _response,
   ...job
 }: StoredJob): ExecutionJob {
+  // 万一断线，原始登记留在队列供恢复复查，不向用户展示未核验的旧成果。
+  if (job.remoteId && job.status === 'failed') return { ...job, files: [] };
   return job;
 }
 export function getJobState(): JobState {
@@ -194,9 +199,24 @@ export function shutdownJobs() {
 export function cancelJobsShutdown() {
   stopping = false;
 }
+function checkProjectLocation(job: StoredJob) {
+  if (job.domain !== 'project') return;
+  const location = projectLocation(job.projectId);
+  if (
+    (job.outputDirectory && location.path !== job.outputDirectory) ||
+    (location.kind === 'remote'
+      ? location.remoteId !== job.remoteId ||
+        remoteJobIdentity(location.remoteId).remoteDigest !== job.remoteDigest
+      : job.remoteId)
+  )
+    throw new Error('项目位置或远程连接已变化。请核对目标后，从项目页重新发起任务。');
+}
 export function enqueueJob(raw: unknown): ExecutionJob {
   const input = inputSchema.parse(raw);
-  const outputDirectory = projectDirectory(input.projectId);
+  const location = input.domain === 'project' ? projectLocation(input.projectId) : undefined;
+  const outputDirectory = location?.path ?? projectDirectory(input.projectId);
+  const remote = location?.kind === 'remote' ? remoteJobIdentity(location.remoteId) : undefined;
+  if (input.action === 'remote' && !remote) throw new Error('请先选择远程项目');
   if (input.domain === 'project' && !input.prompt?.trim()) throw new Error('项目任务缺少具体要求');
   if (
     input.domain === 'learning' &&
@@ -240,6 +260,7 @@ export function enqueueJob(raw: unknown): ExecutionJob {
             ]);
   const key = JSON.stringify([
     input.projectId,
+    ...(remote ? [remote.remoteId, remote.remoteDigest, outputDirectory] : []),
     input.domain,
     input.courseId,
     input.action,
@@ -260,6 +281,7 @@ export function enqueueJob(raw: unknown): ExecutionJob {
   const now = Date.now();
   const job: StoredJob = {
     id: randomUUID(),
+    ...remote,
     input,
     key,
     domain: input.domain,
@@ -317,6 +339,7 @@ export function resumeJob(raw: unknown, answer?: unknown) {
     throw new Error('此任务无需恢复');
   const response = z.string().trim().max(10000).optional().parse(answer);
   if (job.status === 'needs_input' && !response) throw new Error('请先补充所需信息');
+  checkProjectLocation(job);
   update(id, {
     status: 'queued',
     stage: '等待检查已有进度并继续',
@@ -368,7 +391,13 @@ async function drain() {
 }
 async function run(id: string) {
   let job = update(id, { status: 'running', stage: '核对任务与已有进度', startedAt: Date.now() });
+  checkProjectLocation(job);
   let prompt = job.input.prompt ?? '';
+  if (job.remoteId && job.action === 'remote')
+    prompt = [
+      `只在当前远程项目目录 ${job.outputDirectory} 内执行任务和保存成果。先核对现有文件，保留用户修改。不要自行发送、提交或发布内容。使用 report_job_progress 登记阶段、问题和经验证的远端成果。`,
+      prompt,
+    ].join('\n\n');
   if (job.domain === 'learning') {
     await refreshLearningSources(job.courseId);
     let state = getLearningState({ includePractice: false });
@@ -715,13 +744,30 @@ async function run(id: string) {
         }
       }
     }
-    files = files.flatMap((file) => {
-      try {
-        return [{ ...file, path: locateSessionFile(sessionId, file.path) }];
-      } catch {
-        return [];
+    if (job.remoteId) {
+      checkProjectLocation(job);
+      // 同一会话恢复后会保留先前登记的文件，不能据此假定文件仍在。
+      if (files.length) {
+        const controller = new AbortController();
+        activeController = controller;
+        update(id, { stage: '确认远程成果' });
+        files = await checkedRemoteFiles(
+          job.remoteId,
+          job.outputDirectory!,
+          files,
+          controller.signal,
+        );
+        if (stopping || controller.signal.aborted || read(id).status !== 'running') return;
+        checkProjectLocation(job);
       }
-    });
+    } else
+      files = files.flatMap((file) => {
+        try {
+          return [{ ...file, path: locateSessionFile(sessionId, file.path) }];
+        } catch {
+          return [];
+        }
+      });
     finish(id, {
       ...patch,
       files,
@@ -740,10 +786,48 @@ export function reportJobProgress(raw: unknown) {
     job = read(value.jobId);
   if (activeId !== job.id || job.status !== 'running')
     throw new Error('只有当前运行任务能更新进度');
+  if (job.remoteId) throw new Error('请通过当前远端会话更新任务进度');
   const files = value.files?.map((file) => ({
     path: locateSessionFile(job.sessionId!, file.path),
     title: file.title,
   }));
+  return saveProgress(job, value, files);
+}
+
+export async function reportRemoteJobProgress(
+  sessionId: string,
+  raw: unknown,
+  signal?: AbortSignal,
+) {
+  const value = progressSchema.parse(raw);
+  function currentJob() {
+    signal?.throwIfAborted();
+    const job = read(value.jobId);
+    if (
+      activeId !== job.id ||
+      job.status !== 'running' ||
+      job.sessionId !== sessionId ||
+      job.domain !== 'project' ||
+      !job.remoteId ||
+      !job.outputDirectory
+    )
+      throw new Error('只能更新当前远端会话正在执行的项目任务');
+    checkProjectLocation(job);
+    return job;
+  }
+  const job = currentJob();
+  const files = value.files
+    ? await checkedRemoteFiles(job.remoteId!, job.outputDirectory!, value.files, signal)
+    : undefined;
+  // 核验期间用户可能已停止任务，或切换了项目连接。
+  return saveProgress(currentJob(), value, files);
+}
+
+function saveProgress(
+  job: StoredJob,
+  value: z.output<typeof progressSchema>,
+  files: ExecutionJob['files'] | undefined,
+) {
   update(job.id, {
     stage: value.stage,
     ...(value.summary ? { result: value.summary } : {}),
@@ -752,6 +836,24 @@ export function reportJobProgress(raw: unknown) {
   });
   return { saved: true };
 }
+
+/** 点击历史结果时，核对项目、当前连接和实际文件，不接受任意远端路径。 */
+export async function locateRemoteJobFile(rawId: unknown, rawPath: unknown) {
+  const id = z.string().uuid().parse(rawId);
+  const path = z.string().min(1).max(32767).parse(rawPath);
+  function lookup() {
+    const job = read(id);
+    const file = job.files.find((item) => item.path === path);
+    if (job.domain !== 'project' || !job.remoteId || !job.outputDirectory || !file)
+      throw new Error('当前任务未登记此远程成果');
+    checkProjectLocation(job);
+    return { remoteId: job.remoteId, directory: job.outputDirectory, file };
+  }
+  const { remoteId, directory, file } = lookup();
+  const [verified] = await checkedRemoteFiles(remoteId, directory, [file]);
+  lookup();
+  return verified!.path;
+}
 export function registerJobsIpc() {
   const handlers = {
     'get-state': getJobState,
@@ -759,6 +861,7 @@ export function registerJobsIpc() {
     cancel: cancelJob,
     resume: resumeJob,
     reorder: reorderJobs,
+    'locate-remote-file': locateRemoteJobFile,
   };
   for (const [name, fn] of Object.entries(handlers))
     ipcMain.handle(`jobs:${name}`, (event, ...args) => {

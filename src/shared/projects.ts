@@ -19,6 +19,7 @@ export interface ProjectOverview extends ProjectProfile {
   name: string;
   directory: string | null;
   remote: boolean;
+  remoteLabel?: string;
   warning?: string;
 }
 export interface ProjectsState {

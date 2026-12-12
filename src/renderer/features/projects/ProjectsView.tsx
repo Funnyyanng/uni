@@ -6,6 +6,7 @@ import type {
   ProjectSaveInput,
   ProjectsState,
 } from '../../../shared/projects';
+import { remoteNodeId } from '../../../shared/remotes';
 import type { TodoItem } from '../../../shared/todo';
 import { Button } from '../../components/ui/button';
 import { useNavigationStore } from '../../navigation/view';
@@ -27,6 +28,7 @@ function profileOf(project: ProjectOverview): ProjectSaveInput {
     name: _name,
     directory: _directory,
     remote: _remote,
+    remoteLabel: _remoteLabel,
     warning: _warning,
     updatedAt: expectedUpdatedAt,
     ...profile
@@ -49,6 +51,7 @@ function ProjectEditor({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
   const [tasks, setTasks] = useState<TodoItem[]>([]);
+  const [remoteTask, setRemoteTask] = useState('');
   const [taskTitle, setTaskTitle] = useState('');
   const [referencePath, setReferencePath] = useState('');
   const [referenceKind, setReferenceKind] = useState<'source' | 'deliverable'>('source');
@@ -98,7 +101,7 @@ function ProjectEditor({
     setDirty(true);
     setNotice('');
   };
-  const perform = async (fn: () => Promise<void>) => {
+  const perform = async (fn: () => Promise<unknown>) => {
     if (busy) return;
     setBusy(true);
     setError(null);
@@ -112,10 +115,12 @@ function ProjectEditor({
     }
   };
   const save = async () => {
-    onSaved(await window.dela!.projects.save(draft));
+    const state = await window.dela!.projects.save(draft);
+    onSaved(state);
     unsavedProfiles.delete(project.projectId);
     setDirty(false);
     setNotice('项目记录已保存');
+    return state;
   };
   const launch = (action: ProjectAction, taskId?: string) =>
     void perform(async () => {
@@ -135,7 +140,14 @@ function ProjectEditor({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-xl font-semibold">{project.name}</h2>
-          <p className="mt-1 break-all text-xs text-ink-3">{project.directory ?? '目录不可用'}</p>
+          <p className="mt-1 break-all text-xs text-ink-3">
+            {project.remote && (
+              <span className="mr-2 font-medium text-bui-accent-ink">
+                SSH · {project.remoteLabel ?? '远程项目'}
+              </span>
+            )}
+            {project.directory ?? '目录不可用'}
+          </p>
         </div>
         <div className="flex gap-2">
           <Button
@@ -166,6 +178,48 @@ function ProjectEditor({
         <p role="status" className="text-13 text-ink-2">
           {notice}
         </p>
+      )}
+      {project.remote && (
+        <form
+          aria-label="远程 Agent"
+          className="space-y-3 rounded-card border border-line bg-surface p-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const request = remoteTask.trim();
+            if (!request || !project.directory) return;
+            void perform(async () => {
+              if (dirty) await save();
+              await window.dela!.jobs.enqueue({
+                domain: 'project',
+                projectId: project.projectId,
+                action: 'remote',
+                title: `远程任务 · ${request.replace(/\s+/g, ' ').slice(0, 80)}`,
+                prompt: request,
+              });
+              setRemoteTask('');
+              setNotice('远程任务已加入任务中心，可在这里查看进度');
+            });
+          }}
+        >
+          <label className="block space-y-2 font-medium">
+            远程 Agent
+            <textarea
+              aria-label="远程任务要求"
+              className={`${inputClass} min-h-20 font-normal`}
+              placeholder="例如，运行当前项目的测试，把失败原因和复现步骤整理到报告中"
+              value={remoteTask}
+              onChange={(event) => setRemoteTask(event.target.value)}
+              maxLength={30000}
+              disabled={busy || !project.directory}
+            />
+          </label>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-xs text-ink-3">命令和文件操作在远端执行，成果保留在项目目录。</p>
+            <Button type="submit" disabled={busy || !project.directory || !remoteTask.trim()}>
+              启动远程任务
+            </Button>
+          </div>
+        </form>
       )}
       <section className="rounded-card border border-line p-4 space-y-4" aria-label="项目概况">
         <div className="grid grid-cols-2 gap-3 max-md:grid-cols-1">
@@ -409,10 +463,20 @@ function ProjectEditor({
             <Button
               className="min-w-0 !whitespace-normal break-all text-left"
               variant="link"
-              onClick={() => {
-                const nav = useNavigationStore.getState();
-                if (nav.openProject(project.projectId)) nav.openDocument(ref.path, { keep: true });
-              }}
+              onClick={() =>
+                void perform(async () => {
+                  const saved = project.remote && dirty ? await save() : undefined;
+                  const path = saved
+                    ? saved.projects
+                        .find((item) => item.projectId === project.projectId)
+                        ?.references.find((item) => item.id === ref.id)?.path
+                    : ref.path;
+                  if (!path) throw new Error('文件关联已更改，请刷新后重试');
+                  const id = project.remote ? remoteNodeId(project.projectId, path) : path;
+                  const nav = useNavigationStore.getState();
+                  if (nav.openProject(project.projectId)) nav.openDocument(id, { keep: true });
+                })
+              }
             >
               {ref.title}
             </Button>
@@ -468,128 +532,130 @@ function ProjectEditor({
           </Button>
         </form>
       </section>
-      <details className="rounded-card border border-line p-4" aria-label="项目 Git 同步">
-        <summary className="cursor-pointer font-medium">Git 改动与同步</summary>
-        <div className="mt-4 space-y-3">
-          <p className="text-xs text-ink-3">
-            只同步你为这个项目设置并选中的文件。先保存范围，再查看改动；课程资料和个人记录不会自动加入。
-          </p>
-          <label className="block text-xs text-ink-3">
-            允许同步的相对路径（每行一项）
-            <textarea
-              className={inputClass}
-              value={draft.syncPaths.join('\n')}
-              onChange={(event) =>
-                update({
-                  syncPaths: event.target.value
-                    .split('\n')
-                    .map((value) => value.trim())
-                    .filter(Boolean),
+      {!project.remote && (
+        <details className="rounded-card border border-line p-4" aria-label="项目 Git 同步">
+          <summary className="cursor-pointer font-medium">Git 改动与同步</summary>
+          <div className="mt-4 space-y-3">
+            <p className="text-xs text-ink-3">
+              只同步你为这个项目设置并选中的文件。先保存范围，再查看改动；课程资料和个人记录不会自动加入。
+            </p>
+            <label className="block text-xs text-ink-3">
+              允许同步的相对路径（每行一项）
+              <textarea
+                className={inputClass}
+                value={draft.syncPaths.join('\n')}
+                onChange={(event) =>
+                  update({
+                    syncPaths: event.target.value
+                      .split('\n')
+                      .map((value) => value.trim())
+                      .filter(Boolean),
+                  })
+                }
+                placeholder={'src\nREADME.md'}
+              />
+            </label>
+            <Button
+              disabled={busy}
+              variant="outline"
+              onClick={() =>
+                void perform(async () => {
+                  if (dirty) await save();
+                  await inspectGit();
                 })
               }
-              placeholder={'src\nREADME.md'}
-            />
-          </label>
-          <Button
-            disabled={busy}
-            variant="outline"
-            onClick={() =>
-              void perform(async () => {
-                if (dirty) await save();
-                await inspectGit();
-              })
-            }
-          >
-            查看当前改动
-          </Button>
-          {review &&
-            (!review.available ? (
-              <p className="text-13 text-ink-3">{review.reason}</p>
-            ) : (
-              <>
-                <p className="break-all text-13">
-                  分支：{review.branch ?? '未选择'} · 远程：{review.remote ?? '未配置'}
-                </p>
-                {review.pendingCommits.length > 0 && (
-                  <p className="text-xs text-orange">
-                    已有 {review.pendingCommits.length} 个未推送提交，请在项目终端核对并同步。
+            >
+              查看当前改动
+            </Button>
+            {review &&
+              (!review.available ? (
+                <p className="text-13 text-ink-3">{review.reason}</p>
+              ) : (
+                <>
+                  <p className="break-all text-13">
+                    分支：{review.branch ?? '未选择'} · 远程：{review.remote ?? '未配置'}
                   </p>
-                )}
-                {review.changes.length === 0 && (
-                  <p className="text-xs text-ink-3">当前没有文件改动。</p>
-                )}
-                {review.changes.map((change) => (
-                  <label className="flex items-center gap-2 text-13" key={change.path}>
+                  {review.pendingCommits.length > 0 && (
+                    <p className="text-xs text-orange">
+                      已有 {review.pendingCommits.length} 个未推送提交，请在项目终端核对并同步。
+                    </p>
+                  )}
+                  {review.changes.length === 0 && (
+                    <p className="text-xs text-ink-3">当前没有文件改动。</p>
+                  )}
+                  {review.changes.map((change) => (
+                    <label className="flex items-center gap-2 text-13" key={change.path}>
+                      <input
+                        type="checkbox"
+                        disabled={!change.allowed || busy}
+                        checked={selectedFiles.includes(change.path)}
+                        onChange={(event) => {
+                          setSelectedFiles((values) =>
+                            event.target.checked
+                              ? [...values, change.path]
+                              : values.filter((value) => value !== change.path),
+                          );
+                          setReviewed(false);
+                        }}
+                      />
+                      <span className="break-all">
+                        {change.status} {change.path}
+                        {!change.allowed ? ' · 不在可同步范围' : ''}
+                      </span>
+                    </label>
+                  ))}
+                  <pre className="max-h-72 overflow-auto rounded-control bg-inset p-3 text-xs">
+                    {review.diff || '没有可显示的文本差异；新文件请打开文件核对内容。'}
+                  </pre>
+                  <input
+                    aria-label="提交说明"
+                    className={inputClass}
+                    value={commitMessage}
+                    onChange={(event) => setCommitMessage(event.target.value)}
+                    placeholder="说明这次修改的目的"
+                  />
+                  <label className="flex items-center gap-2 text-xs">
                     <input
                       type="checkbox"
-                      disabled={!change.allowed || busy}
-                      checked={selectedFiles.includes(change.path)}
-                      onChange={(event) => {
-                        setSelectedFiles((values) =>
-                          event.target.checked
-                            ? [...values, change.path]
-                            : values.filter((value) => value !== change.path),
-                        );
-                        setReviewed(false);
-                      }}
+                      checked={reviewed}
+                      onChange={(event) => setReviewed(event.target.checked)}
                     />
-                    <span className="break-all">
-                      {change.status} {change.path}
-                      {!change.allowed ? ' · 不在可同步范围' : ''}
-                    </span>
+                    已查看选中文件并完成必要检查，确认同步到上方远程仓库
                   </label>
-                ))}
-                <pre className="max-h-72 overflow-auto rounded-control bg-inset p-3 text-xs">
-                  {review.diff || '没有可显示的文本差异；新文件请打开文件核对内容。'}
-                </pre>
-                <input
-                  aria-label="提交说明"
-                  className={inputClass}
-                  value={commitMessage}
-                  onChange={(event) => setCommitMessage(event.target.value)}
-                  placeholder="说明这次修改的目的"
-                />
-                <label className="flex items-center gap-2 text-xs">
-                  <input
-                    type="checkbox"
-                    checked={reviewed}
-                    onChange={(event) => setReviewed(event.target.checked)}
-                  />
-                  已查看选中文件并完成必要检查，确认同步到上方远程仓库
-                </label>
-                <Button
-                  disabled={
-                    busy ||
-                    !reviewed ||
-                    !selectedFiles.length ||
-                    !commitMessage.trim() ||
-                    !review.head ||
-                    !review.remote ||
-                    review.pendingCommits.length > 0
-                  }
-                  onClick={() =>
-                    void perform(async () => {
-                      try {
-                        await window.dela!.projects.sync({
-                          projectId: project.projectId,
-                          expectedHead: review.head!,
-                          expectedDigest: review.digest,
-                          message: commitMessage,
-                          paths: selectedFiles,
-                        });
-                        setNotice('已提交并同步');
-                      } finally {
-                        await inspectGit();
-                      }
-                    })
-                  }
-                >
-                  提交并同步所选文件
-                </Button>
-              </>
-            ))}
-        </div>
-      </details>
+                  <Button
+                    disabled={
+                      busy ||
+                      !reviewed ||
+                      !selectedFiles.length ||
+                      !commitMessage.trim() ||
+                      !review.head ||
+                      !review.remote ||
+                      review.pendingCommits.length > 0
+                    }
+                    onClick={() =>
+                      void perform(async () => {
+                        try {
+                          await window.dela!.projects.sync({
+                            projectId: project.projectId,
+                            expectedHead: review.head!,
+                            expectedDigest: review.digest,
+                            message: commitMessage,
+                            paths: selectedFiles,
+                          });
+                          setNotice('已提交并同步');
+                        } finally {
+                          await inspectGit();
+                        }
+                      })
+                    }
+                  >
+                    提交并同步所选文件
+                  </Button>
+                </>
+              ))}
+          </div>
+        </details>
+      )}
     </div>
   );
 }
@@ -671,6 +737,7 @@ export function ProjectsView() {
                 {state.projects.map((item) => (
                   <option value={item.projectId} key={item.projectId}>
                     {item.name} · {types[item.type]}
+                    {item.remote ? ` · ${item.remoteLabel ?? 'SSH'}` : ''}
                   </option>
                 ))}
               </select>

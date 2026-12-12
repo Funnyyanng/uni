@@ -3,6 +3,7 @@ import { app } from 'electron';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import type { AgentSession, PackageSource, ToolDefinition } from '@earendil-works/pi-coding-agent';
 import type { ImageContent, Model } from '@earendil-works/pi-ai';
+import type { RemoteResources } from '../remotes/context';
 import type { StoredLlmProvider } from '../credentials';
 import {
   llmModelSettings,
@@ -113,15 +114,14 @@ export interface OpenSessionInput {
   /** bash 每条命令前置的脚本（dela 函数定义）。远程会话不注入。 */
   commandPrefix?: string;
   skillPaths: string[];
-  /** 远端会话用：Pi 在本机读不到 AGENTS.md（cwd 是远端路径），由调用方注入远端内容。 */
-  agentsFilesOverride?: (base: { agentsFiles: { path: string; content: string }[] }) => {
-    agentsFiles: { path: string; content: string }[];
-  };
+  /** 每次提交远端消息前刷新，技能只加载声明，实际文件由远程 read 读取。 */
+  remoteContext?: () => Promise<RemoteResources>;
+  remoteTargetHash?: string;
   disabledSkills: ReadonlySet<string>;
   /** 按 SKILL.md 绝对路径停用的 Skill：项目与 Pi package 里的同名 Skill 互不影响。 */
   disabledSkillPaths?: ReadonlySet<string>;
   /**
-   * 按名称开关的全局 Skill 目录（内置、本机目录、Pi 自己的 skills 目录、远端镜像）；不在这些目录里
+   * 按名称开关的全局 Skill 目录（内置、本机目录、Pi 自己的 skills 目录）；不在这些目录里
    * 的（项目与包里的）按路径开关。Pi 在 skillsOverride 里还没给 Skill 贴上最终的来源标签，只能按路径分。
    */
   globalSkillDirs: string[];
@@ -155,6 +155,13 @@ function packageRuntimeExtensions(pi: Sdk, agentDir: string) {
   ];
 }
 
+// 关联会话本身，同一路径在不同 SSH 主机上也不会共享技能或项目说明。
+const remoteRefreshers = new WeakMap<AgentSession, () => Promise<void>>();
+
+export async function refreshRemoteResources(session: AgentSession): Promise<void> {
+  await remoteRefreshers.get(session)?.();
+}
+
 export async function openPiSession(input: OpenSessionInput): Promise<AgentSession> {
   const pi = await loadPi();
   const runtime = await modelRuntime();
@@ -167,15 +174,31 @@ export async function openPiSession(input: OpenSessionInput): Promise<AgentSessi
     ...(input.packages?.length ? { packages: input.packages } : {}),
     ...(input.npmCommand ? { npmCommand: input.npmCommand } : {}),
   });
+  const loadRemote = input.remoteContext;
+  let remote: RemoteResources = { skills: [], agentsFiles: [] };
   const resourceLoader = new pi.DefaultResourceLoader({
-    cwd: input.cwd,
+    // 远端工作目录不能交给本机资源发现；同名路径可能是另一项目。
+    cwd: loadRemote ? agentDir : input.cwd,
+    noSkills: !!loadRemote,
+    noContextFiles: !!loadRemote,
     agentDir,
     settingsManager,
     additionalSkillPaths: input.skillPaths,
     appendSystemPrompt: input.appendSystemPrompt,
-    ...(input.agentsFilesOverride ? { agentsFilesOverride: input.agentsFilesOverride } : {}),
     extensionFactories: [
       (api) => {
+        if (loadRemote)
+          api.on('input', ({ text }) => {
+            // Pi 默认的 /skill 展开会在本机 readFileSync，远程技能必须经同一会话的 read。
+            const match = /^\/skill:(\S+)(?:\s|$)/.exec(text);
+            if (!match) return;
+            const skill = remote.skills.find((item) => item.name === match[1]);
+            if (skill)
+              return {
+                action: 'transform',
+                text: `请用 read 读取远端技能 ${JSON.stringify(skill.filePath)}，以 ${JSON.stringify(skill.baseDir)} 为基准解析附属文件。\n${text}`,
+              };
+          });
         api.on('context', ({ messages }) => {
           if (!messages.some((message) => message.role === 'compactionSummary')) return;
           return {
@@ -205,6 +228,15 @@ export async function openPiSession(input: OpenSessionInput): Promise<AgentSessi
     }),
   });
   await resourceLoader.reload();
+  if (loadRemote) {
+    const globalContext = pi
+      .loadProjectContextFiles({ cwd: agentDir, agentDir })
+      .filter((file) => isInside(file.path, agentDir));
+    resourceLoader.getSkills = () => ({ skills: remote.skills, diagnostics: [] });
+    resourceLoader.getAgentsFiles = () => ({
+      agentsFiles: [...globalContext, ...remote.agentsFiles],
+    });
+  }
   const sessionManager = input.transient
     ? pi.SessionManager.inMemory(input.cwd)
     : input.file
@@ -237,6 +269,19 @@ export async function openPiSession(input: OpenSessionInput): Promise<AgentSessi
     customTools,
     excludeTools: input.disabledTools,
   });
+  if (loadRemote) {
+    remoteRefreshers.set(session, async () => {
+      const next = await loadRemote();
+      remote = {
+        ...next,
+        skills: next.skills.filter(
+          (skill) =>
+            !input.disabledSkills.has(skill.name) && !input.disabledSkillPaths?.has(skill.filePath),
+        ),
+      };
+      session.setActiveToolsByName(session.getActiveToolNames());
+    });
+  }
   const stream = session.agent.streamFunction;
   session.agent.streamFunction = (model, context, options) =>
     stream(

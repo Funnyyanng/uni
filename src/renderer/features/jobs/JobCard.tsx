@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { ExecutionJob } from '../../../shared/jobs';
+import { remoteNodeId } from '../../../shared/remotes';
 import { cn } from '../../lib/utils';
 import { Button } from '../../components/ui/button';
 import { ChatMarkdown } from '../../content/chat/markdown';
@@ -19,12 +20,12 @@ export function JobCard({ job, compact = false }: { job: ExecutionJob; compact?:
   const [answer, setAnswer] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const run = async (action: () => Promise<unknown>) => {
+  const run = async (action: () => Promise<unknown>, preserveInput = false) => {
     setBusy(true);
     setError(null);
     try {
       await action();
-      setAnswer('');
+      if (!preserveInput) setAnswer('');
     } catch (reason) {
       setError(errorText(reason));
     } finally {
@@ -63,7 +64,9 @@ export function JobCard({ job, compact = false }: { job: ExecutionJob; compact?:
         </span>
       </div>
       <p className="mt-1 text-xs text-ink-3">
-        {job.courseName ?? (job.domain === 'project' ? '项目任务' : '学习任务')}
+        {job.remoteId
+          ? `远程项目 · ${job.remoteLabel ?? 'SSH'}`
+          : (job.courseName ?? (job.domain === 'project' ? '项目任务' : '学习任务'))}
         {job.stage && job.stage !== jobLabels[job.status] && ` · ${job.stage}`}
         {!active && job.finishedAt && (
           <time dateTime={new Date(job.finishedAt).toISOString()}>
@@ -81,7 +84,7 @@ export function JobCard({ job, compact = false }: { job: ExecutionJob; compact?:
       </p>
       {!compact && job.outputDirectory && (
         <details className="mt-1 break-all text-xs text-ink-3">
-          <summary className="cursor-pointer">输出目录</summary>
+          <summary className="cursor-pointer">{job.remoteId ? '远端输出目录' : '输出目录'}</summary>
           {job.outputDirectory}
         </details>
       )}
@@ -143,9 +146,17 @@ export function JobCard({ job, compact = false }: { job: ExecutionJob; compact?:
               variant="outline"
               title={file.path}
               className="max-w-full truncate"
+              disabled={busy}
               onClick={() => {
-                const nav = useNavigationStore.getState();
-                if (nav.openProject(job.projectId)) nav.openDocument(file.path, { keep: true });
+                const open = (id: string) => {
+                  const nav = useNavigationStore.getState();
+                  if (nav.openProject(job.projectId)) nav.openDocument(id, { keep: true });
+                };
+                if (!job.remoteId) return open(file.path);
+                void run(async () => {
+                  const path = await window.dela!.jobs.locateRemoteFile(job.id, file.path);
+                  open(remoteNodeId(job.projectId, path));
+                }, true);
               }}
             >
               打开：{file.path.split(/[\\/]/).at(-1) || file.title}

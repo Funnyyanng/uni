@@ -5,6 +5,7 @@ import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
 
 const state = vi.hoisted(() => ({
   remote: true,
+  host: 'root@10.0.0.5',
   disabled: new Set<string>(['web_fetch', 'read']),
 }));
 
@@ -20,7 +21,8 @@ vi.mock('../../database', () => ({
 vi.mock('../../storage', () => ({ storageDirectory: () => 'C:\\data' }));
 vi.mock('../../settings/prefs', () => ({ getAgentInstruction: () => '' }));
 vi.mock('../../workspace/api', () => ({
-  remoteProjectOf: (id: string) => (state.remote && id === 'p-remote' ? { remoteId: 'r1' } : null),
+  remoteProjectOf: (id: string) =>
+    state.remote && id === 'p-remote' ? { remoteId: 'r1', path: '/root/proj' } : null,
 }));
 vi.mock('../api', () => ({
   remoteById: () => ({
@@ -31,7 +33,7 @@ vi.mock('../api', () => ({
     keyPath: null,
     createdAt: '',
   }),
-  targetOf: () => ({ host: 'root@10.0.0.5', keyPath: null }),
+  targetOf: () => ({ host: state.host, keyPath: null }),
 }));
 // 真实实现要动态加载 Pi（纯 ESM）：这里只关心名字与组合，工具体换成空壳。
 vi.mock('../operations', () => ({
@@ -44,13 +46,9 @@ vi.mock('../operations', () => ({
       execute: async () => ({ content: [], details: undefined }),
     })),
 }));
-// 镜像要真的 ssh：这里只验证「镜像结果怎么接给 Pi」。
 vi.mock('../context', () => ({
-  syncRemoteContext: async () => ({
-    skillPaths: [
-      'C:\\data\\remote-context\\r1\\p-remote\\repo\\.agents\\skills',
-      'C:\\data\\remote-context\\r1\\p-remote\\home\\.dela\\skills',
-    ],
+  remoteResourceContext: () => async () => ({
+    skills: [],
     agentsFiles: [{ path: '/root/proj/AGENTS.md', content: '暗号：菠萝' }],
   }),
 }));
@@ -81,6 +79,7 @@ const names = (tools: ToolDefinition[]) => tools.map((tool) => tool.name).sort()
 
 beforeEach(() => {
   state.remote = true;
+  state.host = 'root@10.0.0.5';
   state.disabled = new Set(['web_fetch', 'read']);
 });
 
@@ -95,28 +94,25 @@ describe('远程会话环境', () => {
     expect(options.appendSystemPrompt.join('\n')).not.toContain('dela help');
   });
 
-  it('用户关掉的能力名单不会波及七个工具名', async () => {
+  it('SSH 主机变动时原会话不能沿用旧连接', async () => {
+    const options = await agentEnvironment().sessionOptions('p-remote', '/root/proj');
+    state.host = 'other-host';
+    await expect(options.remoteContext!()).rejects.toThrow('连接已更改');
+  });
+  it('远程会话保留必要工具并遵守搜索能力开关', async () => {
+    state.disabled.add('grep');
     const options = await agentEnvironment().sessionOptions('p-remote', '/root/proj');
     // web_fetch 仍按用户设置剔除；read 是内置名，必须保留（否则同名覆盖失效）。
-    expect([...options.disabledTools]).toEqual(['web_fetch']);
+    expect([...options.disabledTools]).toEqual(['web_fetch', 'grep']);
   });
 
-  it('只挂镜像里的远端技能，不挂本地校园技能', async () => {
+  it('不加载本机项目与校园技能，按需刷新远端上下文', async () => {
     const options = await agentEnvironment().sessionOptions('p-remote', '/root/proj');
-    expect(options.skillPaths).toEqual([
-      'C:\\data\\remote-context\\r1\\p-remote\\repo\\.agents\\skills',
-      'C:\\data\\remote-context\\r1\\p-remote\\home\\.dela\\skills',
-    ]);
-    expect(options.skillPaths).not.toContain('C:\\skills');
-    // 镜像里的远端技能与本机全局技能一样按名称开关。
-    expect(options.globalSkillDirs).toEqual(expect.arrayContaining(options.skillPaths));
-  });
-
-  it('远端 AGENTS.md 的内容与远端路径一起注入，本地全局上下文不丢', async () => {
-    const options = await agentEnvironment().sessionOptions('p-remote', '/root/proj');
-    const base = [{ path: 'C:\\data\\AGENTS.md', content: '全局' }];
-    expect(options.agentsFilesOverride!({ agentsFiles: base })).toEqual({
-      agentsFiles: [...base, { path: '/root/proj/AGENTS.md', content: '暗号：菠萝' }],
+    expect(options.skillPaths).toEqual([]);
+    expect(options.globalSkillDirs).toEqual([]);
+    expect(await options.remoteContext!()).toEqual({
+      skills: [],
+      agentsFiles: [{ path: '/root/proj/AGENTS.md', content: '暗号：菠萝' }],
     });
   });
 

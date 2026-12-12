@@ -1,6 +1,6 @@
-// 远端上下文镜像的真机验证（含 bash 命令正文里的镜像路径翻译）。
+// 远端上下文的真机验证。
 // 需要 DELA_REMOTE_HOST（如 root@1.2.3.4），由 pnpm test:remote 运行，不在默认 pnpm test 与 CI 里。
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -10,8 +10,8 @@ vi.mock('electron', () => ({
   app: { getPath: () => state.root, isPackaged: false, getAppPath: () => process.cwd() },
 }));
 
-import { contextMirrorRoot, syncRemoteContext, uploadSkillToRemote } from '../context';
-import { mirrorCommandText, remoteOperations, remotePath, setContextMirrors } from '../operations';
+import { remoteResourceContext, uploadSkillToRemote } from '../context';
+import { remoteOperations } from '../operations';
 import { shellQuote, type RemoteTarget } from '../transport';
 
 const skill = (name: string, description: string, body: string) =>
@@ -27,7 +27,7 @@ const target: RemoteTarget = {
   keyPath: process.env.DELA_REMOTE_KEY ?? null,
 };
 
-describe('远端上下文镜像（真机）', () => {
+describe('远端上下文（真机）', () => {
   const ops = remoteOperations(target);
   const root = `/tmp/dela-context-${Date.now()}`;
   const remoteDir = `${root}/nested/proj`;
@@ -57,81 +57,24 @@ describe('远端上下文镜像（真机）', () => {
 
   afterAll(async () => {
     await ops.bash.exec(`rm -rf ${shellQuote(root)}`, '/', { onData: () => {} });
-    setContextMirrors('live:test', []);
   }, 240_000);
 
-  it('三处技能与 AGENTS.md 回填镜像，镜像路径翻得回远端', async () => {
-    const context = await syncRemoteContext({
-      target,
-      key: 'live:test',
-      remoteId: 'r1',
-      projectId: 'p1',
-      remoteDir,
-      home,
-    });
-    const mirror = contextMirrorRoot('r1', 'p1');
-    expect(context.skillPaths).toEqual([
-      join(mirror, 'repo', '.agents', 'skills'),
-      join(mirror, 'repo', '.dela', 'skills'),
-      join(mirror, 'home', '.dela', 'skills'),
+  it('返回技能元数据及远端路径，技能正文由远端 read 按需读取', async () => {
+    const context = await remoteResourceContext({ target, remoteDir, home })();
+    expect(context.skills.map((item) => item.name)).toEqual(['alpha', 'beta', 'gamma']);
+    expect(context.skills[0]?.filePath).toBe(`${remoteDir}/.agents/skills/alpha/SKILL.md`);
+    expect((await ops.read.readFile(context.skills[0]!.filePath)).toString('utf8')).toContain(
+      'ALPHA 正文',
+    );
+    expect(context.agentsFiles.slice(-2)).toEqual([
+      { path: `${root}/nested/CLAUDE.md`, content: '祖先暗号：椰子\n' },
+      { path: `${remoteDir}/AGENTS.md`, content: '暗号：菠萝\n' },
     ]);
-
-    // 逐字节一致：/skill 展开读的就是这几个镜像文件。
-    for (const [path, content] of repoSkillFiles) {
-      const mirrored = join(mirror, 'repo', path);
-      expect(existsSync(mirrored), mirrored).toBe(true);
-      expect(readFileSync(mirrored, 'utf-8'), path).toBe(content);
-    }
-    const serverMirrored = join(mirror, 'home', serverSkillFile[0]);
-    expect(readFileSync(serverMirrored, 'utf-8')).toBe(serverSkillFile[1]);
-
-    // AGENTS.md 记的是远端路径；祖先目录的 CLAUDE.md 排在 cwd 之前（Pi 的注入顺序）。
-    expect(context.agentsFiles.at(-1)).toEqual({
-      path: `${remoteDir}/AGENTS.md`,
-      content: '暗号：菠萝\n',
-    });
-    expect(context.agentsFiles.map((file) => file.path).slice(-2)).toEqual([
-      `${root}/nested/CLAUDE.md`,
-      `${remoteDir}/AGENTS.md`,
-    ]);
-
-    // 镜像路径 → 远端真身（read/write/edit 与 ls/find/grep 都走同一个收口）。
-    expect(remotePath(join(mirror, 'repo', '.agents', 'skills', 'alpha', 'SKILL.md'))).toBe(
-      `${remoteDir}/.agents/skills/alpha/SKILL.md`,
-    );
-    expect(remotePath(join(mirror, 'home', serverSkillFile[0]))).toBe(
-      `${home}/${serverSkillFile[0]}`,
-    );
-    // 远端绝对路径不受映射影响。
-    expect(remotePath('/etc/hosts')).toBe('/etc/hosts');
-
-    // bash 命令正文里的镜像路径同样翻译（模型可能直接 cat 技能的 location）。
-    const mirrorFile = join(mirror, 'repo', '.agents', 'skills', 'alpha', 'ref', 'note.txt');
-    expect(mirrorCommandText(`cat ${mirrorFile}`)).toBe(
-      `cat ${remoteDir}/.agents/skills/alpha/ref/note.txt`,
-    );
-    const chunks: Buffer[] = [];
-    const result = await ops.bash.exec(`cat ${mirrorFile}`, '/', {
-      onData: (chunk) => chunks.push(chunk),
-    });
-    expect(result.exitCode, mirrorCommandText(`cat ${mirrorFile}`)).toBe(0);
-    expect(Buffer.concat(chunks).toString('utf8').trim()).toBe('附属文件');
   }, 240_000);
 
-  it('未指定 home 时用远端 $HOME，缺目录不报错', async () => {
-    const context = await syncRemoteContext({
-      target,
-      key: 'live:test',
-      remoteId: 'r2',
-      projectId: 'p2',
-      remoteDir,
-    });
-    const mirror = contextMirrorRoot('r2', 'p2');
-    expect(context.skillPaths.slice(0, 2)).toEqual([
-      join(mirror, 'repo', '.agents', 'skills'),
-      join(mirror, 'repo', '.dela', 'skills'),
-    ]);
-    expect(context.agentsFiles.some((file) => file.content === '暗号：菠萝\n')).toBe(true);
+  it('未指定 home 时使用远端 $HOME，缺少技能目录不报错', async () => {
+    const context = await remoteResourceContext({ target, remoteDir: `${root}/nested` })();
+    expect(context.agentsFiles.at(-1)?.content).toBe('祖先暗号：椰子\n');
   }, 240_000);
 
   it('上传本地技能：逐字节一致、进 git status、同名要确认', async () => {
