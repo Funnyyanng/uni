@@ -13,6 +13,9 @@ let container: HTMLDivElement;
 
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  // jsdom 不实现 Range 排版，CodeMirror 在下一帧会调用这两个接口测量文字。
+  Range.prototype.getClientRects ??= () => document.body.getClientRects();
+  Range.prototype.getBoundingClientRect ??= () => new DOMRect();
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
