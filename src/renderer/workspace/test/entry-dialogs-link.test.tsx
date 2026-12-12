@@ -186,3 +186,60 @@ it('preserves folder and workspace-root destinations for moves', async () => {
   await submit();
   expect(update).toHaveBeenLastCalledWith('source:file:123', { parentId: null });
 });
+
+const replyNote: EntryDialogRequest = {
+  action: 'note',
+  id: null,
+  initialTarget: '课程项目',
+  text: '## 完整回复\n\n$A = B$',
+  reply: { title: '税盾 / 折现', selection: '只保存选段\n第二行', at: 1700000000000 },
+};
+
+it('选段随记可指定本地目录和评注，只在确认后创建 Markdown 文件', async () => {
+  const close = vi.fn();
+  await act(async () => root.render(<EntryDialogs request={replyNote} onClose={close} />));
+  const input = document.querySelector<HTMLTextAreaElement>('[aria-label="我的评注"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(
+      input,
+      '课后再看',
+    );
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await choose('课程项目 / 子文件夹');
+  expect(create).not.toHaveBeenCalled();
+  await submit();
+  expect(create).toHaveBeenCalledExactlyOnceWith({
+    kind: 'file',
+    parentId: '子文件夹',
+    name: expect.stringMatching(/^税盾 折现 - 随记 - \d+\.md$/),
+    text: expect.stringContaining('> 摘录自 Uni 对话「税盾 / 折现」'),
+  });
+  const text = create.mock.calls[0]![0].text;
+  expect(text).toContain('> 只保存选段\n> 第二行');
+  expect(text).not.toContain('完整回复');
+  expect(text).toContain('## 我的评注\n\n课后再看');
+  expect(close).toHaveBeenCalledTimes(1);
+});
+
+it('可以改为保存完整回复，保留公式，重名后保留弹窗供修改', async () => {
+  const close = vi.fn();
+  await act(async () => root.render(<EntryDialogs request={replyNote} onClose={close} />));
+  await act(async () =>
+    [...document.querySelectorAll('button')]
+      .find((button) => button.textContent === '完整回复')!
+      .click(),
+  );
+  create.mockRejectedValueOnce(new Error('笔记已存在'));
+  await submit();
+  expect(create).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      kind: 'file',
+      parentId: '课程项目',
+      text: expect.stringContaining(replyNote.text!),
+    }),
+  );
+  expect(create.mock.calls[0]![0].text).not.toContain('我的评注');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('已存在');
+  expect(close).not.toHaveBeenCalled();
+});

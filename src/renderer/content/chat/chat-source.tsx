@@ -33,7 +33,10 @@ export interface ChatTabSource {
   /** 点击消息来源 chip 打开对应文档；未提供时 chip 以纯文本呈现。 */
   onOpenSource?(key: string): void;
   /** 把回答保存为笔记；未提供时隐藏入口。 */
-  onSaveNote?(text: string): void;
+  onSaveNote?(
+    text: string,
+    source: { sessionId: string | null; at?: number; selection?: string },
+  ): void;
 }
 
 export const ChatTabSourceContext = createContext<ChatTabSource | null>(null);

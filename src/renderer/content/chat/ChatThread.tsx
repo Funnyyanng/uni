@@ -21,7 +21,7 @@ import { chatImageToken } from '../../../shared/chat-input';
 import { Button } from '@/components/ui/button';
 import { openLightbox } from '@/components/ui/lightbox';
 import { IconButton } from '@/components/ui/beautifului/atoms/IconButton';
-import type { MailDraftDialog } from './chat-source';
+import type { ChatTabSource, MailDraftDialog } from './chat-source';
 import { ReplyTrace } from './ToolTimeline';
 import { ChatMarkdown } from './markdown';
 import { ensureChatMediaPreview, getChatMediaPreview } from './media';
@@ -36,10 +36,14 @@ const COPY_FEEDBACK_MS = 1500;
 /** 消息悬停操作栏：复制与保存为笔记，参照 assistant-ui ActionBar 的自动显隐。 */
 const MessageActions = memo(function MessageActions({
   content,
+  sessionId,
+  at,
   onSaveNote,
 }: {
   content: string;
-  onSaveNote: ((text: string) => void) | undefined;
+  sessionId: string | null;
+  at?: number;
+  onSaveNote: ChatTabSource['onSaveNote'];
 }) {
   const [copied, setCopied] = useState(false);
   useEffect(() => {
@@ -60,9 +64,31 @@ const MessageActions = memo(function MessageActions({
         {copied ? <Check className="text-green" /> : <Copy />}
       </IconButton>
       {onSaveNote && (
-        <IconButton aria-label="保存为笔记" onClick={() => onSaveNote(content)} title="保存为笔记">
-          <NotebookPen />
-        </IconButton>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          className="h-7 gap-1 px-2 text-xs text-ink-3"
+          aria-label="保存为笔记"
+          title="保存为笔记，可先选中回答中的一段文字"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={(event) => {
+            const selected = window.getSelection();
+            const reply = event.currentTarget.closest('[data-assistant-reply]');
+            const selection =
+              selected &&
+              !selected.isCollapsed &&
+              reply &&
+              [...reply.querySelectorAll('[data-assistant-body]')].some(
+                (body) => body.contains(selected.anchorNode) && body.contains(selected.focusNode),
+              )
+                ? selected.toString().trim()
+                : undefined;
+            onSaveNote(content, { sessionId, at, selection });
+          }}
+        >
+          <NotebookPen /> 存为笔记
+        </Button>
       )}
     </div>
   );
@@ -314,14 +340,14 @@ const AssistantMessage = memo(function AssistantMessage({
   /** 所属会话 id；本轮改动卡片的读取与打开动作都按它路由到冻结记录与 cwd。 */
   sessionId: string | null;
   reviewEnabled: boolean;
-  onSaveNote: ((text: string) => void) | undefined;
+  onSaveNote: ChatTabSource['onSaveNote'];
   /** 容器未注入邮件草稿弹窗时为 undefined，对应入口隐藏。 */
   onOpenDraft: ((draftId: string) => void) | undefined;
   /** 仅最后一条回复可重试。 */
   onRetry: (() => void) | undefined;
 }) {
   const reduced = useReducedMotion();
-  const split = splitInterrupt(message.parts ?? []);
+  const split = splitInterrupt(message.parts ?? [{ type: 'text', text: message.content }]);
   const parts = split.parts;
   const reason = message.interrupted ? (split.reason ?? '未知错误') : null;
   const empty = !parts.some((part) =>
@@ -346,7 +372,10 @@ const AssistantMessage = memo(function AssistantMessage({
     : message.content;
 
   return (
-    <div className="group/msg mb-8 min-w-0 text-13 leading-7 [overflow-wrap:anywhere]">
+    <div
+      data-assistant-reply
+      className="group/msg mb-8 min-w-0 text-13 leading-7 [overflow-wrap:anywhere]"
+    >
       {live && empty && (
         <p className="h-7 text-13 leading-7" role="status">
           <Shimmer>正在思考</Shimmer>
@@ -389,7 +418,14 @@ const AssistantMessage = memo(function AssistantMessage({
           reviewEnabled={reviewEnabled}
         />
       )}
-      {!live && content && <MessageActions content={content} onSaveNote={onSaveNote} />}
+      {!live && content && (
+        <MessageActions
+          content={content}
+          sessionId={sessionId}
+          at={message.finishedAt ?? message.startedAt}
+          onSaveNote={message.stopped || reason ? undefined : onSaveNote}
+        />
+      )}
     </div>
   );
 });
@@ -434,7 +470,7 @@ export const ChatThread = memo(function ChatThread({
   /** 点击引用来源 chip 时打开对应文档；未提供时 chip 以纯文本呈现。 */
   onOpenSource?: (key: string) => void;
   /** 把回答保存为笔记；未提供时隐藏入口。 */
-  onSaveNote?: (text: string) => void;
+  onSaveNote?: ChatTabSource['onSaveNote'];
   onEditLast?: (text: string) => void;
   /** 邮件草稿检查弹窗（容器注入，3B 接 features/mail）；未注入时隐藏草稿入口。 */
   mailDialog?: MailDraftDialog;

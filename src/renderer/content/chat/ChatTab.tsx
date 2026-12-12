@@ -8,7 +8,12 @@ import { ChatComposer } from './ChatComposer';
 import { composerContext } from './composer-context';
 import { ChatSessions } from './ChatSessions';
 import { ChatThread } from './ChatThread';
-import { useChatTabSource, type MailDraftDialog, type ReferenceSource } from './chat-source';
+import {
+  useChatTabSource,
+  type ChatTabSource,
+  type MailDraftDialog,
+  type ReferenceSource,
+} from './chat-source';
 import { useChat, useChatDraft, type ChatReference } from './use-chat';
 import { referenceContext } from './reference-tokens';
 import { useNavigationStore } from '../../navigation/view';
@@ -138,7 +143,7 @@ const ChatSessionView = memo(function ChatSessionView({
   referenceSource?: ReferenceSource;
   mailDialog?: MailDraftDialog;
   onOpenSource?: (key: string) => void;
-  onSaveNote?: (text: string) => void;
+  onSaveNote?: ChatTabSource['onSaveNote'];
 }) {
   // 「新对话」按钮与 /new 命令同一个动作：首页里开一个新随聊，工作台里（项目或资料）就地在焦点组开。
   const startNewChat = useCallback(() => {

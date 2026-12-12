@@ -23,6 +23,7 @@ import {
 import { parsePreviewTabId } from '../content/preview/tab-id';
 import { useSessions } from '../sessions/store';
 import { useWorkbenchLayout } from './layout-store';
+import { registry } from './registry';
 import { useShortcuts } from '../app/shortcuts';
 import { walkGroups } from './layout-schema';
 import { purgeRemovedEntries } from './removed-cleanup';
@@ -145,6 +146,14 @@ export function WorkbenchShell({ home = false }: { home?: boolean }) {
       useTreeState
         .getState()
         .reveal(ancestorChainOf(useWorkspaceStore.getState().workspace.entries, entry.id));
+    if (dialog?.reply) {
+      showToast({
+        variant: 'success',
+        title: '已保存对话笔记',
+        description: entry.path ?? entry.name,
+      });
+      return;
+    }
     // 刚建的文件是要写的：直接常驻打开，不当预览。
     if (entry.kind === 'file') useWorkbenchLayout.getState().openTab(documentTabId(entry.id));
     else if (entry.parentId) useTreeState.getState().expand(entry.parentId, true);
@@ -204,14 +213,24 @@ export function WorkbenchShell({ home = false }: { home?: boolean }) {
       referenceSource,
       mailDialog: MailDraftDialog,
       onOpenSource: (key) => void useNavigationStore.getState().openDocument(key),
-      onSaveNote: (text) =>
-        openDialog(
-          'note',
-          currentContainerOf(useTreeState.getState().selected ?? activeDocKeyRef.current, rootId),
-          prefillNoteText(activeDocKeyRef.current, text),
-        ),
+      onSaveNote: (text, { sessionId, at, selection }) => {
+        const project = useWorkspaceStore
+          .getState()
+          .workspace.entries.find((entry) => entry.id === rootId);
+        setDialog({
+          action: 'note',
+          id: null,
+          initialTarget: project && !project.remoteId ? project.id : undefined,
+          text,
+          reply: {
+            title: sessionId ? registry.chat.title(`chat:${sessionId}`) : '对话',
+            at,
+            selection,
+          },
+        });
+      },
     }),
-    [openDialog, referenceSource, rootId],
+    [referenceSource, rootId],
   );
 
   const draftSource = useMemo<NoteDraftSource>(

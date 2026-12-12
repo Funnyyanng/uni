@@ -498,3 +498,52 @@ it('Pi 扩展的可见消息单独成卡，标出 customType', async () => {
   expect(host.textContent).toContain('扩展 · deploy');
   expect(host.textContent).toContain('deployed **ok**');
 });
+
+it('存笔记只提取当前回复内的选段，保留完整 Markdown 备选和回复时间', async () => {
+  const onSaveNote = vi.fn();
+  const reply = {
+    role: 'assistant',
+    content: '**第二段**',
+    finishedAt: 222,
+    parts: [{ type: 'text', text: '**第二段**' }],
+  } as const;
+  const finished: WorkspaceChat = {
+    ...chat,
+    running: false,
+    messages: [chat.messages[0]!, chat.messages[1]!, { ...reply, parts: [...reply.parts] }],
+  };
+  await act(async () => root.render(<ChatThread chat={finished} onSaveNote={onSaveNote} />));
+  const actions = host.querySelectorAll<HTMLButtonElement>('[aria-label="保存为笔记"]');
+  expect(actions).toHaveLength(2);
+  const body = host.querySelectorAll('[data-assistant-body] [data-markdown-mode]')[1]!.firstChild!;
+  const range = document.createRange();
+  range.setStart(body, 2);
+  range.setEnd(body, 5);
+  window.getSelection()!.addRange(range);
+  expect(onSaveNote).not.toHaveBeenCalled();
+  await act(async () => actions[1]!.click());
+  expect(onSaveNote).toHaveBeenLastCalledWith('**第二段**', {
+    sessionId: chat.sessionId,
+    at: 222,
+    selection: '第二段',
+  });
+  await act(async () => actions[0]!.click());
+  expect(onSaveNote).toHaveBeenLastCalledWith('正在回答', {
+    sessionId: chat.sessionId,
+    at: 1,
+    selection: undefined,
+  });
+});
+
+it('生成中或中断的回答不展示完整回复保存入口', async () => {
+  const onSaveNote = vi.fn();
+  await act(async () => root.render(<ChatThread chat={chat} onSaveNote={onSaveNote} />));
+  expect(host.querySelector('[aria-label="保存为笔记"]')).toBeNull();
+  const stopped = {
+    ...chat,
+    running: false,
+    messages: [chat.messages[0]!, { ...chat.messages[1]!, stopped: true }],
+  };
+  await act(async () => root.render(<ChatThread chat={stopped} onSaveNote={onSaveNote} />));
+  expect(host.querySelector('[aria-label="保存为笔记"]')).toBeNull();
+});

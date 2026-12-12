@@ -5,6 +5,8 @@ import { Dialog } from 'radix-ui';
 import { Cloud, FolderOpen } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
+import { Textarea } from '../components/ui/textarea';
+import { replyNoteMarkdown, replyNoteName, type ReplyNote } from '../content/chat/reply-note';
 import {
   Select,
   SelectContent,
@@ -29,6 +31,7 @@ export interface EntryDialogRequest {
   id: string | null;
   /** note（新建文件）弹窗的正文预填：带正文时是「保存为笔记」，名称预填 .md。 */
   text?: string;
+  reply?: ReplyNote;
   /** link/move 打开时预选的目标位置。 */
   initialTarget?: string;
 }
@@ -80,7 +83,10 @@ export function EntryDialogs({
   onOpenProject?: (id: string) => void;
 }) {
   const workspace = useWorkspaceStore((s) => s.workspace);
+  const reply = request?.reply;
   const [name, setName] = useState('');
+  const [excerpt, setExcerpt] = useState(false);
+  const [comment, setComment] = useState('');
   const [target, setTarget] = useState('');
   const [busy, setBusy] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
@@ -93,12 +99,16 @@ export function EntryDialogs({
         ? (useWorkspaceStore.getState().workspace.entries.find((e) => e.id === request.id)?.name ??
             '')
         : request?.action === 'note' && request.text !== undefined
-          ? '新笔记.md'
+          ? reply
+            ? replyNoteName(reply)
+            : '新笔记.md'
           : '',
     );
+    setExcerpt(Boolean(reply?.selection));
+    setComment('');
     setTarget(request?.initialTarget ?? '');
     setModalError(null);
-  }, [request]);
+  }, [request, reply]);
 
   const projects = workspace.entries.filter((entry) => entry.kind === 'project' && !entry.remoteId);
   let targetProject = workspace.entries.find((entry) => entry.id === target);
@@ -140,7 +150,7 @@ export function EntryDialogs({
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!request || !window.dela) return;
+    if (!request || !window.dela || busy) return;
     if (request.action === 'promote' || request.action === 'import' || request.action === 'archive')
       return; // 类型上仍可能出现（壳的 openDialog 入参未收窄），但表单对它们没有意义。
     setBusy(true);
@@ -173,6 +183,17 @@ export function EntryDialogs({
           parentId,
           kind: 'source',
           sourceId,
+        });
+      } else if (request.action === 'note' && reply) {
+        if (target && !workspace.entries.some((entry) => entry.id === target && !entry.remoteId))
+          throw new Error('保存位置不可用，请重新选择文件夹。');
+        const filename = name.trim();
+        if (!filename || /[\\/]$/.test(filename)) throw new Error('请输入笔记文件名。');
+        created = await api.create({
+          name: /\.(?:md|markdown)$/i.test(filename) ? filename : filename + '.md',
+          kind: 'file',
+          parentId: target || null,
+          text: replyNoteMarkdown(reply, request.text ?? '', excerpt, comment),
         });
       } else if (
         request.action === 'folder' ||
@@ -207,31 +228,66 @@ export function EntryDialogs({
     >
       <Dialog.Portal>
         <Dialog.Overlay className={dialogOverlay} />
-        <Dialog.Content className={cn(dialogPanel, 'max-w-md')}>
+        <Dialog.Content
+          className={cn(dialogPanel, 'max-w-md', reply && 'max-h-[90vh] overflow-y-auto')}
+        >
           <Dialog.Title className="text-base font-semibold">
-            {request ? (titles[request.action] ?? '') : ''}
+            {reply ? '保存为笔记' : request ? (titles[request.action] ?? '') : ''}
           </Dialog.Title>
-          <Dialog.Description className="mt-2 text-xs text-ink-3">
-            {request?.action === 'connect'
-              ? '使用个人 Access Token，凭据加密保存在本机。'
-              : request?.action === 'remove'
-                ? workspace.entries.find((entry) => entry.id === request.id)?.kind === 'project'
-                  ? workspace.entries.find((entry) => entry.id === request.id)?.remoteId
-                    ? '从 Uni 移除项目并删除其全部聊天记录；远端目录与文件保留。'
-                    : '从 Uni 移除项目并删除其全部聊天记录；目录与文件保留。'
-                  : workspace.entries.find((entry) => entry.id === request.id)?.kind === 'source'
-                    ? '解除此处的资料关联，原始资料保留。'
-                    : '将文件或文件夹移至系统回收站。'
-                : request?.action === 'link'
-                  ? '在项目根目录引用资料，原位置保持不变。'
-                  : request?.action === 'note'
-                    ? '文件名原样使用，笔记请以 .md 结尾；可用 / 写子路径，如 课程/第一周.md。'
-                    : request?.action === 'project'
-                      ? '新建空项目，或导入电脑上已有的文件夹。'
-                      : '按自己的主题组织内容。'}
+          <Dialog.Description className="mt-2 break-words text-xs leading-5 text-ink-3">
+            {reply
+              ? `来自 Uni 对话「${reply.title}」。将新建 Markdown 文件，重名时会提示你换个名称。`
+              : request?.action === 'connect'
+                ? '使用个人 Access Token，凭据加密保存在本机。'
+                : request?.action === 'remove'
+                  ? workspace.entries.find((entry) => entry.id === request.id)?.kind === 'project'
+                    ? workspace.entries.find((entry) => entry.id === request.id)?.remoteId
+                      ? '从 Uni 移除项目并删除其全部聊天记录；远端目录与文件保留。'
+                      : '从 Uni 移除项目并删除其全部聊天记录；目录与文件保留。'
+                    : workspace.entries.find((entry) => entry.id === request.id)?.kind === 'source'
+                      ? '解除此处的资料关联，原始资料保留。'
+                      : '将文件或文件夹移至系统回收站。'
+                  : request?.action === 'link'
+                    ? '在项目根目录引用资料，原位置保持不变。'
+                    : request?.action === 'note'
+                      ? '文件名原样使用，笔记请以 .md 结尾；可用 / 写子路径，如 课程/第一周.md。'
+                      : request?.action === 'project'
+                        ? '新建空项目，或导入电脑上已有的文件夹。'
+                        : '按自己的主题组织内容。'}
           </Dialog.Description>
-          <form onSubmit={(event) => void submit(event)} className="mt-4 grid gap-4">
-            {(request?.action === 'link' || request?.action === 'move') && (
+          <form onSubmit={(event) => void submit(event)} className="mt-4 grid grid-cols-1 gap-4">
+            {reply && (
+              <div className="grid min-w-0 gap-2">
+                <div className="flex items-center gap-1 text-xs text-ink-3">
+                  {reply.selection && (
+                    <Button
+                      size="sm"
+                      variant={excerpt ? 'secondary' : 'ghost'}
+                      aria-pressed={excerpt}
+                      onClick={() => setExcerpt(true)}
+                    >
+                      选中的文字
+                    </Button>
+                  )}
+                  {reply.selection ? (
+                    <Button
+                      size="sm"
+                      variant={!excerpt ? 'secondary' : 'ghost'}
+                      aria-pressed={!excerpt}
+                      onClick={() => setExcerpt(false)}
+                    >
+                      完整回复
+                    </Button>
+                  ) : (
+                    '完整回复'
+                  )}
+                </div>
+                <p className="max-h-24 overflow-y-auto whitespace-pre-wrap break-words rounded-control bg-inset px-3 py-2 text-xs leading-5 text-ink-2">
+                  {excerpt ? reply.selection : request?.text}
+                </p>
+              </div>
+            )}
+            {request && (request.action === 'link' || request.action === 'move' || reply) && (
               <div className="grid gap-2 text-13">
                 {request.action === 'link' ? '项目' : '位置'}
                 <Select
@@ -245,14 +301,16 @@ export function EntryDialogs({
                     <SelectValue placeholder="选择项目" />
                   </SelectTrigger>
                   <SelectContent>
-                    {request.action === 'move' && (
+                    {(request.action === 'move' || reply) && (
                       <SelectItem value={ROOT_SELECT_VALUE}>我的内容</SelectItem>
                     )}
                     {(request.action === 'link'
                       ? projects
                       : workspace.entries.filter(
                           (e) =>
-                            (e.kind === 'folder' || e.kind === 'project') && e.id !== request?.id,
+                            (e.kind === 'folder' || e.kind === 'project') &&
+                            e.id !== request.id &&
+                            (!reply || (!e.remoteId && !parseRemoteNodeId(e.id))),
                         )
                     ).map((e) => (
                       <SelectItem key={e.id} value={e.id}>
@@ -282,6 +340,18 @@ export function EntryDialogs({
                   />
                 </label>
               )}
+            {reply && (
+              <label className="grid gap-2 text-13">
+                我的评注（选填）
+                <Textarea
+                  aria-label="我的评注"
+                  rows={2}
+                  value={comment}
+                  onChange={(event) => setComment(event.target.value)}
+                  placeholder="记下自己的理解或疑问"
+                />
+              </label>
+            )}
             {request?.action === 'project' && (
               <div className="grid gap-2">
                 <div aria-hidden="true" className="flex items-center gap-3 text-xs">
@@ -329,7 +399,9 @@ export function EntryDialogs({
                     ? '移除'
                     : request?.action === 'connect'
                       ? '连接'
-                      : '确定'}
+                      : reply
+                        ? '保存笔记'
+                        : '确定'}
               </Button>
             </div>
           </form>
