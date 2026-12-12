@@ -7,6 +7,7 @@ export type GlobalSearchResult = {
   title: string;
   subtitle: string | null;
 } & (
+  | { kind: 'job'; id: string; target: { page: 'jobs'; jobId: string } }
   | { kind: 'project'; id: string; target: { page: 'projects'; entryId: string } }
   | {
       kind: 'chat';

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { ExecutionJob } from '../../../shared/jobs';
+import { cn } from '../../lib/utils';
 import { Button } from '../../components/ui/button';
 import { ChatMarkdown } from '../../content/chat/markdown';
 import { useNavigationStore } from '../../navigation/view';
@@ -40,20 +41,49 @@ export function JobCard({ job, compact = false }: { job: ExecutionJob; compact?:
   return (
     <article
       id={`job-${job.id}`}
-      className="min-w-0 rounded-card border border-line bg-inset p-4 text-13"
+      className="min-w-0 rounded-xl border border-line bg-surface p-4 text-13"
     >
       <div className="flex flex-wrap justify-between gap-2">
-        <h3 className="break-words font-medium">{job.title}</h3>
-        <span role="status" className="text-xs text-ink-3">
+        <h3 className="min-w-0 break-words text-sm font-medium">{job.title}</h3>
+        <span
+          role="status"
+          className={cn(
+            'rounded-md px-2 py-0.5 text-xs font-medium',
+            job.status === 'failed'
+              ? 'bg-red-tint text-[var(--cal-rose-text)]'
+              : job.awaitingResume || job.status === 'needs_input' || job.status === 'interrupted'
+                ? 'bg-orange-tint text-[var(--cal-peach-text)]'
+                : active
+                  ? 'bg-bui-accent-tint text-bui-accent-ink'
+                  : 'bg-inset text-ink-2',
+          )}
+        >
           {jobLabels[job.status]}
           {job.awaitingResume ? ' · 等待你恢复' : ''}
         </span>
       </div>
       <p className="mt-1 text-xs text-ink-3">
-        {job.courseName ?? (job.domain === 'project' ? '项目任务' : '学习任务')} · {job.stage}
+        {job.courseName ?? (job.domain === 'project' ? '项目任务' : '学习任务')}
+        {job.stage && job.stage !== jobLabels[job.status] && ` · ${job.stage}`}
+        {!active && job.finishedAt && (
+          <time dateTime={new Date(job.finishedAt).toISOString()}>
+            {' '}
+            ·{' '}
+            {new Date(job.finishedAt).toLocaleString('zh-CN', {
+              timeZone: 'Asia/Shanghai',
+              month: 'numeric',
+              day: 'numeric',
+              hour: '2-digit',
+              minute: '2-digit',
+            })}
+          </time>
+        )}
       </p>
       {!compact && job.outputDirectory && (
-        <p className="mt-1 break-all text-xs text-ink-3">成果保存在：{job.outputDirectory}</p>
+        <details className="mt-1 break-all text-xs text-ink-3">
+          <summary className="cursor-pointer">输出目录</summary>
+          {job.outputDirectory}
+        </details>
       )}
       {job.error && <p className="mt-2 whitespace-pre-wrap text-red">{job.error}</p>}
       {error && (

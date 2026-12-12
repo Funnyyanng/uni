@@ -179,3 +179,43 @@ it.each([false, true])(
     expect(host.textContent).toContain('打开：旧版解析.md');
   },
 );
+
+it('surfaces tasks awaiting recovery separately from active runs, and filters by file name', async () => {
+  await act(async () => root.render(<TaskCenterView />));
+  await act(async () =>
+    push({
+      jobs: [
+        base,
+        { ...base, id: 'two', title: '运行中作业', status: 'running', awaitingResume: false },
+        {
+          ...base,
+          id: 'three',
+          title: '财务作业',
+          status: 'completed',
+          awaitingResume: false,
+          files: [{ path: '/work/资本结构.pdf', title: '答案' }],
+        },
+      ],
+    }),
+  );
+  const filter = async (label: string) =>
+    act(async () =>
+      [...host.querySelectorAll('button')]
+        .find((button) => button.textContent?.startsWith(label))!
+        .click(),
+    );
+  await filter('需要处理');
+  expect(host.textContent).toContain('密码学 EX4');
+  expect(host.textContent).not.toContain('运行中作业');
+  await filter('全部');
+  const input = host.querySelector('input[type=search]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+      input,
+      '资本结构',
+    );
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(host.textContent).toContain('财务作业');
+  expect(host.textContent).not.toContain('密码学 EX4');
+});

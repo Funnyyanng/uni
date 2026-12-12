@@ -5,6 +5,7 @@ import {
   FileText,
   FolderKanban,
   LoaderCircle,
+  ListChecks,
   Mail,
   MessageSquare,
   Search,
@@ -16,6 +17,9 @@ import type { GlobalSearchResult } from '../../../shared/api';
 import { cn } from '../../lib/utils';
 import { GLOBAL_SEARCH_PER_KIND_LIMIT } from '../../../shared/search';
 import { Button } from '../../components/ui/button';
+import { matchingJobs } from '../jobs/search';
+import { useJobs } from '../jobs/store';
+import { jobLabels } from '../jobs/JobCard';
 import { settingsResultsFor } from '../settings/search-index';
 import { dialogOverlay, dialogPanel } from '../../components/ui/motion';
 
@@ -27,11 +31,12 @@ const resultGroups: ReadonlyArray<{
   note?: string;
 }> = [
   { kind: 'project', label: '本地项目', icon: FolderKanban, note: '最多 10 条' },
+  { kind: 'job', label: '任务与成果', icon: ListChecks, note: '最多 10 条' },
   { kind: 'chat', label: '聊天对话', icon: MessageSquare, note: '最多 10 条' },
   { kind: 'mail', label: '邮件', icon: Mail, note: '最多 10 条' },
   { kind: 'local-file', label: '本地文件与成果', icon: FileText, note: '最多 10 条' },
   { kind: 'course-file', label: '课程资料', icon: FileText, note: '最多 10 条' },
-  { kind: 'todo', label: 'TODO / 作业', icon: CircleCheckBig, note: '最多 10 条' },
+  { kind: 'todo', label: '待办与作业', icon: CircleCheckBig, note: '最多 10 条' },
   { kind: 'setting', label: '设置', icon: Settings },
 ];
 
@@ -92,8 +97,9 @@ export function GlobalSearchDialog({
   onOpenChange: (open: boolean) => void;
   onSelect: (result: GlobalSearchResult) => void;
 }) {
-  // results 跨打开/查询保留:新数据到达前继续展示旧结果,弹窗高度不会先塌陷再撑开。
   const [query, setQuery] = useState('');
+  const [composing, setComposing] = useState(false);
+  const jobs = useJobs((state) => (open ? state.jobs : null));
   const [results, setResults] = useState<readonly GlobalSearchResult[]>([]);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -102,13 +108,16 @@ export function GlobalSearchDialog({
   const requestId = useRef(0);
 
   useEffect(() => {
-    if (!open) {
+    if (!open || composing) {
+      if (!open) setComposing(false);
       requestId.current += 1;
       return;
     }
 
     const id = ++requestId.current;
     setError(null);
+    setResults([]);
+    setSelectedIndex(0);
     setRefreshing(true);
     const timer = window.setTimeout(() => {
       const search = window.dela?.search;
@@ -124,7 +133,7 @@ export function GlobalSearchDialog({
         .then((next) => {
           if (requestId.current !== id) return;
           setResults(next);
-          setSelectedIndex([...settingsResultsFor(query), ...next].length ? 0 : -1);
+          setSelectedIndex(0);
           setRefreshing(false);
         })
         .catch((reason: unknown) => {
@@ -138,21 +147,38 @@ export function GlobalSearchDialog({
       window.clearTimeout(timer);
       requestId.current += 1;
     };
-  }, [open, query]);
+  }, [open, query, composing]);
 
   const selectResult = (result: GlobalSearchResult) => {
     onSelect(result);
     onOpenChange(false);
   };
 
-  const settingsMatches = settingsResultsFor(query);
-  const matches = [...settingsMatches, ...results];
+  const settingsMatches = composing ? [] : settingsResultsFor(query);
+  const term = query.trim().toLocaleLowerCase();
+  const jobMatches: GlobalSearchResult[] =
+    !composing && term && jobs
+      ? matchingJobs(jobs, term)
+          .sort((a, b) => b.updatedAt - a.updatedAt)
+          .slice(0, GLOBAL_SEARCH_PER_KIND_LIMIT)
+          .map((job) => ({
+            kind: 'job',
+            id: job.id,
+            title: job.title,
+            subtitle: [job.courseName, jobLabels[job.status], job.stage]
+              .filter(Boolean)
+              .join(' · '),
+            target: { page: 'jobs', jobId: job.id },
+          }))
+      : [];
+  const matches = composing ? [] : [...settingsMatches, ...results, ...jobMatches];
   const allResults = resultGroups.flatMap((group) =>
     matches.filter((result) => result.kind === group.kind),
   );
   const hasContent = allResults.length > 0;
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (composing || event.nativeEvent.isComposing || event.keyCode === 229 || refreshing) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       if (!allResults.length) return;
       event.preventDefault();
@@ -169,7 +195,7 @@ export function GlobalSearchDialog({
       return;
     }
     const selectedResult = allResults[selectedIndex];
-    if (event.key === 'Enter' && !event.nativeEvent.isComposing && selectedResult) {
+    if (event.key === 'Enter' && selectedResult) {
       event.preventDefault();
       selectResult(selectedResult);
     }
@@ -204,16 +230,21 @@ export function GlobalSearchDialog({
             </Dialog.Description>
             <input
               aria-activedescendant={
-                selectedIndex >= 0 ? `global-search-result-${selectedIndex}` : undefined
+                allResults[selectedIndex] ? `global-search-result-${selectedIndex}` : undefined
               }
               aria-autocomplete="list"
               aria-controls={resultListId}
               aria-expanded={hasContent}
               aria-label="全局搜索"
               className="min-w-0 flex-1 bg-transparent text-13 outline-none placeholder:text-ink-3"
+              onCompositionStart={() => setComposing(true)}
+              onCompositionEnd={(event) => {
+                setComposing(false);
+                setQuery(event.currentTarget.value);
+              }}
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={handleKeyDown}
-              placeholder="搜索文件、成果、项目、聊天或课程资料…"
+              placeholder="搜索作业、任务、文件、对话或设置…"
               ref={inputRef}
               role="combobox"
               maxLength={200}
@@ -231,19 +262,21 @@ export function GlobalSearchDialog({
               </Button>
             </Dialog.Close>
           </div>
-          <div className="max-h-80 min-h-0 overflow-y-auto p-2">
+          <div className="h-[min(26rem,55dvh)] min-h-0 overflow-y-auto p-2">
             {error && !hasContent ? (
               <p className="px-3 py-5 text-13 text-red" role="alert">
                 {error}
               </p>
             ) : null}
-            {!hasContent && refreshing ? (
+            {composing ? (
+              <p className="px-3 py-5 text-13 text-ink-3">选字后搜索</p>
+            ) : !hasContent && refreshing ? (
               <div className="flex items-center gap-2 px-3 py-5 text-13 text-ink-3" role="status">
                 <LoaderCircle aria-hidden="true" className="size-4 animate-spin" />
                 正在获取本地已同步的数据…
               </div>
             ) : null}
-            {!hasContent && !refreshing && !error ? (
+            {!composing && !hasContent && !refreshing && !error ? (
               <p className="px-3 py-5 text-13 text-ink-3">
                 {isRecent
                   ? '还没有最近记录。输入文件名可搜索已关联目录。'
