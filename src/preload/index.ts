@@ -13,6 +13,7 @@ import { layout } from './layout';
 import { learning } from './learning';
 import { pan } from './pan';
 import { mineru } from './mineru';
+import { delegations } from './delegations';
 import { jobs } from './jobs';
 import { life } from './life';
 import { projects } from './projects';
@@ -60,6 +61,7 @@ contextBridge.exposeInMainWorld('dela', {
   learning,
   pan,
   mineru,
+  delegations,
   jobs,
   life,
   projects,

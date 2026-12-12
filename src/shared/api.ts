@@ -73,6 +73,7 @@ export interface DelaApi {
   readonly learning: LearningApi;
   readonly pan: import('./pan').PanApi;
   readonly mineru: import('./mineru').MineruApi;
+  readonly delegations: import('./delegations').DelegationApi;
   readonly jobs: JobsApi;
   readonly life: LifeApi;
   readonly projects: ProjectsApi;

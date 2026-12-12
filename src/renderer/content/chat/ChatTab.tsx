@@ -1,3 +1,4 @@
+import { DelegatedTasks } from '../../features/jobs/DelegatedTasks';
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { GitCompare, History, SquarePen } from 'lucide-react';
 import type { TabId } from '../../../shared/layout';
@@ -215,6 +216,8 @@ const ChatSessionView = memo(function ChatSessionView({
           </IconButton>
         )}
       </div>
+
+      <DelegatedTasks key={active} parentId={active} />
       {/* chat 在 IPC 返回前为 null，需等它就位再判定，否则已配置用户每次进会话都闪现 Key 表单。 */}
       {chat && !chat.configured && (
         <div className="flex items-center gap-2 px-3 text-xs text-ink-3">

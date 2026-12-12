@@ -36,6 +36,7 @@ export function taskStepTool(
         ...input,
         file: undefined,
         transient: true,
+        customTools: (input.customTools ?? []).filter((tool) => tool.name !== 'task'),
         appendSystemPrompt: [
           ...input.appendSystemPrompt,
           `你负责一个有明确范围的独立步骤，不继承主会话历史。只处理分配的资料范围，不主动扩展到其他章节或无关文件。本步预算：最多${maxToolCalls}次工具调用、累计${maxTokens} token、${timeoutSeconds}秒；预算包括缓存读取，不等于当前上下文长度。接近预算先保存进度、缺口与可继续的位置，不缩减用户要求的质量或假称完成。详细结果必须先写入指定文件，再返回不超过500字的重点、完成范围及待核对事项。不要在最后回复中复制原文或完整产物。`,

@@ -25,6 +25,7 @@ import { getDatabase } from '../database';
 import { storageDirectory } from '../storage';
 import { getActiveLlmProvider } from './providers';
 import { openPiSession, refreshRemoteResources } from './pi';
+import { delegationGroup, delegationLimit } from './delegations';
 import { remoteProgressTool } from './remote-progress';
 import { agentEnvironment } from './environment';
 import { remoteProjectOf } from '../workspace/api';
@@ -55,6 +56,7 @@ interface SessionRow {
 }
 
 interface Live {
+  delegations?: ReturnType<typeof delegationGroup>;
   remote: boolean;
   session: AgentSession;
   cwd: string;
@@ -224,14 +226,61 @@ async function ensureLive(id: string): Promise<Live> {
   const environment = agentEnvironment();
   const base = { cwd, provider, ...(await environment.sessionOptions(meta.project_id, cwd)) };
   const remote = Boolean(base.remoteContext);
-  const session = await openPiSession({
+  const delegations = delegationLimit()
+    ? delegationGroup({
+        parentId: id,
+        targetHash: base.remoteTargetHash,
+        projectId: meta.project_id,
+        remote,
+        open: async () => {
+          const child = await openPiSession({
+            ...base,
+            transient: true,
+            isolatedSteps: false,
+            appendSystemPrompt: [
+              ...(base.appendSystemPrompt ?? []),
+              '你是协作子 Agent，未继承主会话历史。只处理分配的工作，遵守用户指定的读写范围，不自行对外发布、上传或联系他人。缺少信息直接报告；结束时简要列出结果、验证证据和待确认项。',
+            ],
+          });
+          try {
+            if (remote) await refreshRemoteResources(child);
+            return child;
+          } catch (error) {
+            await shutdownSession(child, 'quit').catch(() => {});
+            throw error;
+          }
+        },
+        recordUsage: (stats) =>
+          session.sessionManager.appendUsage('subagent', 'dela', provider.model, {
+            input: stats.tokens.input,
+            output: stats.tokens.output,
+            cacheRead: stats.tokens.cacheRead,
+            cacheWrite: stats.tokens.cacheWrite,
+            totalTokens: stats.tokens.total,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: stats.cost },
+          }),
+      })
+    : undefined;
+  const session: AgentSession = await openPiSession({
     ...base,
     file: existsSync(meta.file) ? meta.file : undefined,
-    customTools: [...(base.customTools ?? []), ...(remote ? [remoteProgressTool(id)] : [])],
+    customTools: [
+      ...(base.customTools ?? []),
+      ...(delegations ? [delegations.tool] : []),
+      ...(remote ? [remoteProgressTool(id)] : []),
+    ],
+    appendSystemPrompt: [
+      ...(base.appendSystemPrompt ?? []),
+      ...(delegations
+        ? [
+            '需要并行处理多个独立部分时才使用 task。分配互不重叠的输入与输出，子任务不继承聊天历史，不传递密钥。由你核对汇总并负责最终交付，等待后台结果时不要重复分派。',
+          ]
+        : []),
+    ],
   });
   if (session.sessionFile && session.sessionFile !== meta.file)
     getDatabase().prepare('UPDATE sessions SET file=? WHERE id=?').run(session.sessionFile, id);
-  const entry: Live = { session, cwd, remote, unsubscribe: () => {} };
+  const entry: Live = { session, cwd, remote, delegations, unsubscribe: () => {} };
   entry.unsubscribe = session.subscribe((event) => onEvent(id, entry, event));
   live.set(id, entry);
   // 绑定会触发扩展的 session_start；扩展可能在里面发可见消息或改标题，所以先登记再绑定。
@@ -255,10 +304,14 @@ export async function listSessionCommands(id: string): Promise<ChatSlashCommand[
 
 /** 丢弃一个会话实例：先发 session_shutdown 再 dispose，未答复的扩展对话框按取消处理。 */
 function disposeLive(id: string, entry: Live, reason: 'quit' | 'reload'): Promise<void> {
+  entry.delegations?.cancel();
   entry.unsubscribe();
   live.delete(id);
   releaseExtensionUi(id);
-  return shutdownSession(entry.session, reason).catch(() => {});
+  return Promise.all([
+    shutdownSession(entry.session, reason).catch(() => {}),
+    entry.delegations?.settle(),
+  ]).then(() => {});
 }
 
 /** 应用退出前结束全部会话，让扩展收拾子进程；最多等 timeoutMs，卡住的扩展不拖住退出。 */
@@ -746,6 +799,7 @@ export async function deleteSession(id: string) {
   if (entry) {
     const done = entry.run?.done;
     if (entry.run) entry.run.cancelled = true;
+    entry.delegations?.cancel();
     await entry.session.abort();
     await done;
     await disposeLive(id, entry, 'quit');
@@ -762,6 +816,7 @@ export async function deleteSession(id: string) {
 export function cancelRun(id: string) {
   const entry = live.get(id);
   if (entry?.run) entry.run.cancelled = true;
+  entry?.delegations?.cancel();
   void entry?.session.abort();
 }
 
@@ -855,6 +910,7 @@ export async function askSession(id: string, input: ChatAskInput): Promise<Works
     }),
   };
   entry.run = run;
+  entry.delegations?.reset();
   liveSteps.set(id, new Map());
   runEvent(id, 'running');
   let status: 'completed' | 'failed' | 'stopped' = 'completed';
@@ -880,6 +936,13 @@ export async function askSession(id: string, input: ChatAskInput): Promise<Works
       // 命令由扩展处理（可能根本不发消息），模板由 Pi 展开后照常进入对话。
       await entry.session.prompt(userText, images.length ? { images } : undefined);
     else await entry.session.prompt(prompt, images.length ? { images } : undefined);
+    const finalMessage = entry.session.messages.at(-1);
+    if (
+      run.cancelled ||
+      (finalMessage?.role === 'assistant' && ['aborted', 'error'].includes(finalMessage.stopReason))
+    )
+      entry.delegations?.cancel();
+    else await entry.delegations?.collect(entry.session, () => !!run.cancelled);
     const last = entry.session.messages.slice(priorCount).findLast((m) => m.role === 'assistant');
     if (run.cancelled || (last?.role === 'assistant' && last.stopReason === 'aborted'))
       status = 'stopped';
@@ -888,6 +951,8 @@ export async function askSession(id: string, input: ChatAskInput): Promise<Works
     status = 'failed';
     throw error;
   } finally {
+    entry.delegations?.cancel();
+    await entry.delegations?.settle();
     let changesError: string | undefined;
     try {
       await changes.freezeTurnChanges(

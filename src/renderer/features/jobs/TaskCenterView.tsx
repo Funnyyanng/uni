@@ -1,3 +1,4 @@
+import { DelegatedTasks } from './DelegatedTasks';
 import { useEffect, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import type { ExecutionJob } from '../../../shared/jobs';
@@ -79,6 +80,8 @@ export function TaskCenterView({ requestId }: { requestId?: string | null }) {
             </Button>
           </div>
         </header>
+        <DelegatedTasks />
+
         <div className="flex flex-wrap gap-1 border-b border-line pb-3">
           {groups.map(([value, label]) => (
             <button

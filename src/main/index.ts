@@ -13,6 +13,7 @@ import { registerTodoIpc, refreshTodos } from './todo';
 import { registerLearningIpc } from './learning/ipc';
 import { registerPanIpc, startPanAutoPull, stopPanSync } from './pan';
 import { registerMineruIpc } from './mineru';
+import { registerDelegationIpc } from './agent/delegations';
 import { initializeJobs, registerJobsIpc, shutdownJobs, cancelJobsShutdown } from './jobs';
 import { registerLifeIpc, dueLifeReminders, markLifeReminderNotified } from './life';
 import { registerProjectsIpc } from './projects/ipc';
@@ -229,6 +230,7 @@ app
     registerLearningIpc();
     registerPanIpc();
     registerMineruIpc(invalidateSessions);
+    registerDelegationIpc(invalidateSessions);
     registerJobsIpc();
     registerLifeIpc();
     registerProjectsIpc();
