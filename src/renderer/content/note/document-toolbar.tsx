@@ -9,6 +9,7 @@ import {
   Pencil,
   RefreshCw,
 } from 'lucide-react';
+import type { ReactNode } from 'react';
 import { Button } from '../../components/ui/button';
 import { cn } from '../../lib/utils';
 
@@ -18,6 +19,7 @@ export type NoteMode = 'live' | 'source' | 'preview';
  *  正常状态不常驻保存按钮（自动保存已覆盖该路径）；失败重试与「另存为新笔记」入口在 NoteTab 错误条。 */
 export function DocumentToolbar({
   path,
+  outline,
   markdown,
   readOnly,
   mode,
@@ -33,6 +35,7 @@ export function DocumentToolbar({
   exportDisabled,
 }: {
   path: string[];
+  outline?: ReactNode;
   markdown: boolean;
   readOnly: boolean;
   mode: NoteMode;
@@ -54,6 +57,7 @@ export function DocumentToolbar({
       role="toolbar"
       aria-label="文件操作"
     >
+      {outline}
       <nav aria-label="文件路径" className="min-w-0 flex-1 text-ink-3" title={path.join(' / ')}>
         <ol className="flex min-w-0 items-center gap-1 overflow-hidden">
           {path.map((name, index) => (

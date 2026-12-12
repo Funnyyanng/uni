@@ -1,9 +1,16 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { markdown, markdownKeymap, markdownLanguage } from '@codemirror/lang-markdown';
 import { type LanguageDescription, syntaxHighlighting } from '@codemirror/language';
 import { languages } from '@codemirror/language-data';
-import { Annotation, Compartment, EditorState, Transaction } from '@codemirror/state';
+import {
+  Annotation,
+  Compartment,
+  EditorState,
+  StateEffect,
+  Text,
+  Transaction,
+} from '@codemirror/state';
 import type { Extension } from '@codemirror/state';
 import { EditorView, keymap, lineNumbers, placeholder } from '@codemirror/view';
 import { search, searchKeymap } from '@codemirror/search';
@@ -12,6 +19,7 @@ import { codeHighlightStyle, markdownHighlightStyle } from '../../lib/syntax-hig
 import { markdownLivePreview } from './live-preview';
 import { formatByName } from '../../../shared/files';
 import { codeLanguageFor } from '../../lib/code-language';
+import { noteViews, rememberNoteView } from './view-memory';
 
 const editorTheme = EditorView.theme({
   '&': {
@@ -58,25 +66,15 @@ const layoutConf = new Compartment();
 const contentAttributesConf = new Compartment();
 const previewConf = new Compartment();
 const readOnlyConf = new Compartment();
+const lineSeparatorConf = new Compartment();
 const externalSync = Annotation.define<boolean>();
 
-type EditorHandlers = {
-  onChange: (text: string) => void;
-  onSave: () => void;
-  onScroll: (top: number) => void;
-  sync: () => void;
-  onCursor: (cursor: { line: number; column: number }) => void;
-};
-
-type EditorSession = { state: EditorState; scrollTop: number };
-
-/* EditorState lives outside the React tree so switching tabs does not throw away
-   undo history or the cursor. Each editor group passes a different key. */
-const sessions = new Map<string, EditorSession>();
-const handlers = new Map<string, EditorHandlers>();
-let nextEditorId = 0;
-
-function replaceDocument(current: string, next: string) {
+function replaceDocument(state: EditorState, value: string) {
+  const separator = lineSeparatorOf(value);
+  // CodeMirror 的位置把一次换行计为一格，即使文件中是 CRLF。
+  const current = state.doc.toString();
+  const doc = Text.of(value.split(separator));
+  const next = doc.toString();
   let from = 0;
   while (from < current.length && from < next.length && current[from] === next[from]) from += 1;
   let currentEnd = current.length;
@@ -85,12 +83,17 @@ function replaceDocument(current: string, next: string) {
     currentEnd -= 1;
     nextEnd -= 1;
   }
-  return { from, to: currentEnd, insert: next.slice(from, nextEnd) };
+  return {
+    changes: { from, to: currentEnd, insert: doc.slice(from, nextEnd) },
+    effects:
+      separator === state.lineBreak
+        ? undefined
+        : lineSeparatorConf.reconfigure(EditorState.lineSeparator.of(separator)),
+    annotations: [externalSync.of(true), Transaction.addToHistory.of(false)],
+  };
 }
 
-/** 换行符跟随文件：CodeMirror 默认把任何换行都拆成行、再以 \n 拼回，CRLF 文件改一个字就整篇变 LF。
- *  按第一个换行判定（与 VS Code 一致），新输入的行沿用它；混用换行的文件里另一种会被统一。
- *  装配时只取一次：同一个编辑器会话里换行风格不变。 */
+// 换行符跟随文件，避免编辑一处后整篇换行变化。
 export function lineSeparatorOf(text: string): '\r\n' | '\n' {
   const first = text.indexOf('\n');
   return first > 0 && text[first - 1] === '\r' ? '\r\n' : '\n';
@@ -124,9 +127,9 @@ export function MarkdownEditor({
   filename?: string;
   onChange: (text: string) => void;
   onSave: () => void;
-  onScroll: (top: number) => void;
+  onScroll?: (top: number) => void;
   /* scroll 与 lineNumbers/ariaLabel/saveOnBlur 仅取初值：只装配于首次挂载，此后变化不生效。 */
-  scroll: number;
+  scroll?: number;
   /** 占位文案；回复编辑器等非笔记场景使用，变化时热替换。 */
   placeholderText?: string;
   /** 行号 gutter；笔记默认开启，回复编辑器可关闭。 */
@@ -145,19 +148,18 @@ export function MarkdownEditor({
 }) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
-  const instanceKey = useRef(editorStateKey ?? `markdown-editor-${nextEditorId++}`).current;
   const [cursor, setCursor] = useState({ line: 1, column: 1 });
   const wordWrap = useEditorSettings((state) => state.wordWrap);
-  const handlersRef = useRef({ onChange, onSave, onScroll });
-  handlersRef.current = { onChange, onSave, onScroll };
   const latestValue = useRef(value);
   const lastPublishedValue = useRef<string | null>(null);
-  const publishChange = (text: string) => {
+  const publishChange = useEffectEvent((text: string) => {
     lastPublishedValue.current = text;
     // 组词结束的定时回调可能早于 React 提交新的 value。
     latestValue.current = text;
-    handlersRef.current.onChange(text);
-  };
+    onChange(text);
+  });
+  const save = useEffectEvent(onSave);
+  const reportScroll = useEffectEvent((top: number) => onScroll?.(top));
   /* 外部值同步：IME 组文期间全量替换文档会打断输入法，推迟到组文结束后再补。 */
   const syncValue = () => {
     const current = view.current;
@@ -169,10 +171,7 @@ export function MarkdownEditor({
       return;
     }
     lastPublishedValue.current = null;
-    current.dispatch({
-      changes: replaceDocument(text, latestValue.current),
-      annotations: [externalSync.of(true), Transaction.addToHistory.of(false)],
-    });
+    current.dispatch(replaceDocument(current.state, latestValue.current));
   };
   const appliedFilename = useRef(filename);
   /* 异步加载语言包后挂载到 languageConf；视图销毁或文件名已切换则丢弃。 */
@@ -188,11 +187,9 @@ export function MarkdownEditor({
   };
   useEffect(() => {
     const initial = languageForFilename(filename);
-    const persistent = editorStateKey !== undefined;
-    const transient: { current?: EditorSession } = {};
-    const previous = persistent ? sessions.get(instanceKey) : undefined;
+    const previous = editorStateKey ? noteViews.get(editorStateKey)?.editor : undefined;
     const extensions: Extension[] = [
-      EditorState.lineSeparator.of(lineSeparatorOf(value)),
+      lineSeparatorConf.of(EditorState.lineSeparator.of(lineSeparatorOf(value))),
       history(),
       languageConf.of(
         initial.kind === 'markdown'
@@ -221,14 +218,14 @@ export function MarkdownEditor({
         {
           key: 'Mod-s',
           run: () => {
-            handlers.get(instanceKey)?.onSave();
+            save();
             return true;
           },
         },
         {
           key: 'Mod-Enter',
           run: () => {
-            handlers.get(instanceKey)?.onSave();
+            save();
             return true;
           },
         },
@@ -246,11 +243,10 @@ export function MarkdownEditor({
         }),
       ),
       EditorView.updateListener.of((update) => {
-        const session = sessions.get(instanceKey) ?? transient.current;
-        if (session) session.state = update.state;
+        session.state = update.state;
         if (update.selectionSet) {
           const position = update.state.doc.lineAt(update.state.selection.main.head);
-          handlers.get(instanceKey)?.onCursor({
+          setCursor({
             line: position.number,
             column: update.state.selection.main.head - position.from + 1,
           });
@@ -259,30 +255,28 @@ export function MarkdownEditor({
           update.docChanged &&
           !update.transactions.some((transaction) => transaction.annotation(externalSync))
         )
-          handlers.get(instanceKey)?.onChange(update.state.sliceDoc());
+          publishChange(update.state.sliceDoc());
       }),
       EditorView.domEventHandlers({
         blur: () => {
-          if (saveOnBlur) handlers.get(instanceKey)?.onSave();
+          if (saveOnBlur) save();
           return false;
         },
         // 组文结束后（CM6 微任务冲完组文变更）补一次被跳过的外部值同步。
         compositionend: () => {
-          window.setTimeout(() => handlers.get(instanceKey)?.sync(), 0);
+          window.setTimeout(syncValue, 0);
           return false;
         },
       }),
     ];
-    let state = previous?.state;
-    if (!state) state = EditorState.create({ doc: value, extensions });
-    else if (state.sliceDoc() !== value)
-      state = state.update({
-        changes: replaceDocument(state.sliceDoc(), value),
-        annotations: [externalSync.of(true), Transaction.addToHistory.of(false)],
-      }).state;
-    const session: EditorSession = { state, scrollTop: previous?.scrollTop ?? scroll };
-    transient.current = session;
-    if (persistent) sessions.set(instanceKey, session);
+    // 复用光标和撤销历史，但让保存和图片插入使用本次打开的文件路径。
+    let state = previous
+      ? previous.state.update({ effects: StateEffect.reconfigure.of(extensions) }).state
+      : EditorState.create({ doc: value, extensions });
+    if (previous && state.sliceDoc() !== value)
+      state = state.update(replaceDocument(state, value)).state;
+    const session = { state, scrollTop: previous?.scrollTop ?? scroll ?? 0 };
+    if (editorStateKey) rememberNoteView(editorStateKey, { editor: session });
     const current = new EditorView({ parent: host.current!, state });
     current.scrollDOM.scrollTop = session.scrollTop;
     const updateCursor = () => {
@@ -294,16 +288,8 @@ export function MarkdownEditor({
     };
     const onScroll = () => {
       session.scrollTop = current.scrollDOM.scrollTop;
-      handlers.get(instanceKey)?.onScroll(current.scrollDOM.scrollTop);
+      reportScroll(session.scrollTop);
     };
-    const boundHandlers: EditorHandlers = {
-      onChange: publishChange,
-      onSave: handlersRef.current.onSave,
-      onScroll: handlersRef.current.onScroll,
-      sync: syncValue,
-      onCursor: setCursor,
-    };
-    handlers.set(instanceKey, boundHandlers);
     current.scrollDOM.addEventListener('scroll', onScroll);
     view.current = current;
     updateCursor();
@@ -316,17 +302,14 @@ export function MarkdownEditor({
     });
     if (initial.kind === 'code') loadLanguage(current, initial.language, filename);
     return () => {
-      if (!persistent || sessions.get(instanceKey) === session) {
-        session.state = current.state;
-        session.scrollTop = current.scrollDOM.scrollTop;
-      }
+      session.state = current.state;
+      session.scrollTop = current.scrollDOM.scrollTop;
       current.scrollDOM.removeEventListener('scroll', onScroll);
       current.destroy();
       view.current = null;
-      if (handlers.get(instanceKey)?.sync === boundHandlers.sync) handlers.delete(instanceKey);
     };
     // value/filename/scroll 只在首次挂载装配；后续外部变更由下方 effect 单向同步。
-  }, []);
+  }, [editorStateKey]);
   useEffect(() => {
     view.current?.dispatch({
       effects: wrappingConf.reconfigure(wordWrap ? EditorView.lineWrapping : []),
@@ -357,12 +340,6 @@ export function MarkdownEditor({
       ),
     });
   }, [filename]);
-  useEffect(() => {
-    const current = view.current;
-    if (!current) return;
-    const bound = handlers.get(instanceKey);
-    if (bound) handlers.set(instanceKey, { ...bound, onChange: publishChange, onSave, onScroll });
-  }, [onChange, onSave, onScroll, instanceKey]);
   useEffect(() => {
     latestValue.current = value;
     syncValue();

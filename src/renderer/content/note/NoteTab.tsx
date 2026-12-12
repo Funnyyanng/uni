@@ -8,7 +8,12 @@ import type { TabId } from '../../../shared/layout';
 import { decodeAssetPath, isRelativeAssetPath, noteAssetUrl } from '../../../shared/note-files';
 import { DocumentToolbar, type NoteMode } from './document-toolbar';
 import { useNoteDraftSource } from './draft-source';
+import { noteViewKey, noteViews, rememberNoteView } from './view-memory';
 import { MarkdownEditor } from './MarkdownEditor';
+import { useNavigationStore } from '../../navigation/view';
+import { useWorkbenchLayout } from '../../workbench/layout-store';
+import { MarkdownOutline } from './MarkdownOutline';
+import { openNoteLink } from './markdown-links';
 import { MarkdownPreview } from './MarkdownPreview';
 import { SourceFileViewer } from '../preview/SourceFileViewer';
 import { codeLanguageFor } from '../../lib/code-language';
@@ -37,26 +42,26 @@ export function parseNoteTabId(tabId: string): string | null {
   return entryId || null;
 }
 
-/* 编辑模式按文件在本次会话内记忆。 */
-const noteModes = new Map<string, NoteMode>();
-/* 滚动位置按 标签+组 记忆，不持久化。 */
-const scrollMemory = new Map<string, number>();
-
 /**
  * 本地文本文件的编辑标签：草稿经注入的 NoteDraftSource 读写。Markdown 默认即时渲染（光标所在行显示原文），
  * 可切到纯源码；其余文本按语言高亮。编辑器只把用户改的字节写回去，不做任何格式化。
  */
 export function NoteTab({ tabId, groupId }: { tabId: TabId; groupId: string }) {
   const entryId = parseNoteTabId(tabId);
-  const scrollKey = `${tabId}:${groupId}`;
+  const scrollKey = noteViewKey(tabId, groupId);
+  const previewRef = useRef<HTMLDivElement>(null);
+  const headingRequest = useNavigationStore((state) =>
+    state.documentHeading?.tabId === tabId ? state.documentHeading : null,
+  );
+  const focused = useWorkbenchLayout((state) => state.focus === groupId);
   const source = useNoteDraftSource();
   const draft = entryId !== null ? source.useDraft(entryId) : undefined;
   const path = source.usePath?.(entryId ?? '');
   const [error, setError] = useState<string | null>(null);
   const [confirmReload, setConfirmReload] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const [chosenMode, setMode] = useState<NoteMode | undefined>(() =>
-    entryId !== null ? noteModes.get(entryId) : undefined,
+  const [chosenMode, setMode] = useState<NoteMode | undefined>(
+    () => noteViews.get(scrollKey)?.mode,
   );
   const draftRef = useRef(draft);
   draftRef.current = draft;
@@ -64,30 +69,22 @@ export function NoteTab({ tabId, groupId }: { tabId: TabId; groupId: string }) {
   useEffect(() => {
     if (entryId === null) return;
     let active = true;
-    setError(null);
-    const refresh = (force: boolean) => {
-      const current = draftRef.current;
-      // 有未保存修改或保存进行中时不刷新，避免覆盖编辑。
-      if (current && (current.saving || current.text !== current.saved)) return;
-      void source.acquire(entryId, force).catch((cause) => {
+    const load = (work: Promise<void>) => {
+      setError(null);
+      void work.catch((cause) => {
         if (active) setError(errorText(cause));
       });
     };
-    refresh(false);
-    // 笔记文件可能被外部编辑：窗口聚焦时强制重读（同样不覆盖未保存草稿）。
-    const refreshLocal = () => refresh(true);
+    load(source.acquire(entryId));
+    const refreshLocal = () => {
+      const current = draftRef.current;
+      if (current && (current.saving || current.text !== current.saved)) return;
+      load(source.acquire(entryId, true));
+    };
     window.addEventListener('focus', refreshLocal);
     const unsubscribe = source.onFileChanged?.(entryId, () => {
-      if (source.refresh)
-        void source.refresh(entryId).then(
-          () => {
-            if (active) setError(null);
-          },
-          (cause) => {
-            if (active) setError(errorText(cause));
-          },
-        );
-      else refresh(true);
+      if (source.refresh) load(source.refresh(entryId));
+      else refreshLocal();
     });
     return () => {
       active = false;
@@ -150,11 +147,11 @@ export function NoteTab({ tabId, groupId }: { tabId: TabId; groupId: string }) {
   const markdown = draft.content.format === 'markdown';
   const readOnly = draft.content.readOnly === true;
   const mode =
-    !markdown && readOnly
+    (markdown && focused && headingRequest) || (!markdown && readOnly)
       ? 'preview'
       : (chosenMode ?? (!markdown && codeLanguageFor(draft.content.title) ? 'preview' : 'live'));
   const changeMode = (next: NoteMode) => {
-    noteModes.set(entryId, next);
+    rememberNoteView(scrollKey, { mode: next });
     setMode(next);
   };
   const dirty = draft.text !== draft.saved;
@@ -170,9 +167,13 @@ export function NoteTab({ tabId, groupId }: { tabId: TabId; groupId: string }) {
       setExporting(false);
     }
   };
-  const runReload = () => {
+  const runReload = (mode: true | 'discard') => {
     setError(null);
-    void source.acquire(entryId, true).catch((cause) => setError(errorText(cause)));
+    void source.acquire(entryId, mode).catch((cause) => setError(errorText(cause)));
+  };
+  const requestReload = () => {
+    if (dirty) setConfirmReload(true);
+    else runReload(true);
   };
   /* 定位入口交给系统文件管理器。 */
   const openInFolder = () => {
@@ -192,6 +193,9 @@ export function NoteTab({ tabId, groupId }: { tabId: TabId; groupId: string }) {
       aria-label={`文件：${draft.content.title}`}
     >
       <DocumentToolbar
+        outline={
+          markdown && mode === 'preview' ? <MarkdownOutline previewRef={previewRef} /> : null
+        }
         path={path?.length ? path : [draft.content.title]}
         markdown={markdown}
         readOnly={readOnly}
@@ -205,17 +209,13 @@ export function NoteTab({ tabId, groupId }: { tabId: TabId; groupId: string }) {
         exporting={exporting}
         exportDisabled={draft.content.truncated === true}
         onOpenInFolder={openInFolder}
-        onReload={() => {
-          // 有未保存草稿时先经应用内确认（与移除内容等危险操作一致），不用系统原生弹窗。
-          if (dirty) setConfirmReload(true);
-          else runReload();
-        }}
+        onReload={requestReload}
       />
       {(error || draft.error) && (
         <div role="alert" className="shrink-0 break-words border-b px-4 py-2 text-xs text-red">
           {error ?? draft.error}
           {error && (
-            <button className="ml-3 underline" onClick={runReload}>
+            <button className="ml-3 underline" onClick={requestReload}>
               重试
             </button>
           )}
@@ -248,16 +248,23 @@ export function NoteTab({ tabId, groupId }: { tabId: TabId; groupId: string }) {
           value={draft.text}
           truncated={draft.content.truncated}
           resolveImage={(path) => noteAssetUrl(entryId, path)}
-          scroll={scrollMemory.get(`${scrollKey}:preview`) ?? 0}
-          onScroll={(top) => scrollMemory.set(`${scrollKey}:preview`, top)}
+          scroll={noteViews.get(scrollKey)?.previewScroll ?? 0}
+          onScroll={(top) => rememberNoteView(scrollKey, { previewScroll: top })}
         />
       ) : markdown && mode === 'preview' ? (
         <MarkdownPreview
+          previewRef={previewRef}
+          onOpenFile={(path, fragment) => openNoteLink(entryId, path, fragment)}
+          headingRequest={focused ? headingRequest : null}
+          onHeadingHandled={() => {
+            changeMode('preview');
+            useNavigationStore.setState({ documentHeading: null });
+          }}
           key={`${entryId}:${groupId}`}
           entryId={entryId}
           value={draft.text}
-          scroll={scrollMemory.get(`${scrollKey}:preview`) ?? 0}
-          onScroll={(top) => scrollMemory.set(`${scrollKey}:preview`, top)}
+          scroll={noteViews.get(scrollKey)?.previewScroll ?? 0}
+          onScroll={(top) => rememberNoteView(scrollKey, { previewScroll: top })}
         />
       ) : (
         <MarkdownEditor
@@ -265,8 +272,7 @@ export function NoteTab({ tabId, groupId }: { tabId: TabId; groupId: string }) {
           value={draft.text}
           filename={draft.content.title}
           ariaLabel={markdown ? '笔记编辑器' : '源码编辑器'}
-          editorStateKey={`document:${entryId}:${groupId}:${markdown ? mode : 'code'}`}
-          scroll={scrollMemory.get(scrollKey) ?? 0}
+          editorStateKey={scrollKey}
           readOnly={readOnly}
           livePreview={
             markdown && mode === 'live'
@@ -277,7 +283,6 @@ export function NoteTab({ tabId, groupId }: { tabId: TabId; groupId: string }) {
           extensions={markdown && !readOnly ? [imageInsert(entryId)] : []}
           onChange={(text) => source.edit(entryId, text)}
           onSave={() => void source.save(entryId)}
-          onScroll={(top) => scrollMemory.set(scrollKey, top)}
         />
       )}
       <Dialog.Root onOpenChange={setConfirmReload} open={confirmReload}>
@@ -295,7 +300,7 @@ export function NoteTab({ tabId, groupId }: { tabId: TabId; groupId: string }) {
               <Button
                 onClick={() => {
                   setConfirmReload(false);
-                  runReload();
+                  runReload('discard');
                 }}
                 variant="destructive"
               >

@@ -4,6 +4,7 @@ import { create } from 'zustand';
 import type { DocumentContent } from '../../../shared/api';
 import { errorText } from '../../workspace/store';
 import { relocateWorkspacePath } from '../../../shared/workspace';
+import { formatByName } from '../../../shared/files';
 
 export type NoteDraft = {
   content: DocumentContent;
@@ -15,8 +16,8 @@ export type NoteDraft = {
 
 type Store = {
   drafts: Record<string, NoteDraft>;
-  /** 读取（或复用）一份草稿；force 时先等在途保存结束再重读，不新增引用计数。 */
-  acquire: (key: string, force?: boolean, preserveDraft?: boolean) => Promise<void>;
+  /** 自动刷新保留草稿，只有用户确认后才能用磁盘内容替换。 */
+  acquire: (key: string, force?: boolean | 'discard') => Promise<void>;
   refresh: (key: string) => Promise<void>;
   /** Flush a draft before releasing it. False means it is still present and dirty. */
   release: (key: string) => Promise<boolean>;
@@ -38,21 +39,23 @@ export const useNoteDrafts = create<Store>((set, get) => ({
     const drafts: Record<string, NoteDraft> = {};
     for (const [key, draft] of Object.entries(get().drafts)) {
       const next = relocateWorkspacePath(key, from, to);
-      drafts[next] =
-        next === key
-          ? draft
-          : {
-              ...draft,
-              content: {
-                ...draft.content,
-                title: next.split(next.startsWith('/') ? '/' : /[\\/]/).at(-1)!,
-              },
-            };
+      if (next === key) {
+        drafts[key] = draft;
+        continue;
+      }
+      const title = next.split(next.startsWith('/') ? '/' : /[\\/]/).at(-1)!;
+      const format =
+        draft.content.format === 'markdown' || draft.content.format === 'text'
+          ? formatByName(title) === 'markdown'
+            ? 'markdown'
+            : 'text'
+          : draft.content.format;
+      drafts[next] = { ...draft, content: { ...draft.content, title, format } };
     }
     set({ drafts });
   },
-  refresh: (key) => get().acquire(key, true, true),
-  acquire: async (key, force = false, preserveDraft = false) => {
+  refresh: (key) => get().acquire(key, true),
+  acquire: async (key, force = false) => {
     // force 语义是「强制重读磁盘」而非新持有入口（NoteTab 窗口聚焦刷新、App 会话终态
     // 刷新都复用它且无配对 release）：不计数，否则草稿被永久持有、重开时复用过期快照。
     if (!force) refcounts.set(key, (refcounts.get(key) ?? 0) + 1);
@@ -61,61 +64,60 @@ export const useNoteDrafts = create<Store>((set, get) => ({
       const pending = saving.get(key);
       if (!pending || !(await pending)) return;
     }
+    if (!refcounts.has(key)) return;
     const pending = loading.get(key);
-    if (pending) {
-      await pending;
-      if (force) return get().acquire(key, true, preserveDraft);
-      return;
-    }
+    if (!force && pending) return pending;
     const started = get().drafts[key];
-    const work = (async () => {
-      const api = window.dela!;
-      const sourceId = key.startsWith('source:') ? key.slice(7) : null;
-      const content = sourceId
-        ? sourceId.startsWith('shuiyuan-topic:')
-          ? await api.shuiyuan.readSource(Number(sourceId.slice('shuiyuan-topic:'.length)))
-          : await api.canvas.read(sourceId)
-        : await api.workspace.read(key);
-      const current = get().drafts[key];
-      // A refresh must never replace edits made while it was reading. A confirmed
-      // reload may discard the snapshot that existed when it started, but a newer
-      // edit always wins.
-      if (
-        started &&
-        current &&
-        (current.text !== started.text ||
-          current.content.revision !== started.content.revision ||
-          current.saving)
-      )
-        return;
-      if (preserveDraft && current) {
-        if (current.content.revision === content.revision) return;
-        if (current.text !== current.saved) {
-          set((s) => ({
-            drafts: {
-              ...s.drafts,
-              [key]: {
-                ...current,
-                error: '文件已在外部修改。你的草稿仍在，请另存或重新载入后编辑。',
+    const api = window.dela;
+    const sourceId = key.startsWith('source:') ? key.slice(7) : null;
+    const read = sourceId
+      ? sourceId.startsWith('shuiyuan-topic:')
+        ? api.shuiyuan.readSource(Number(sourceId.slice('shuiyuan-topic:'.length)))
+        : api.canvas.read(sourceId)
+      : api.workspace.read(key);
+    const work = read
+      .then((content) => {
+        const current = get().drafts[key];
+        if (loading.get(key) !== work || current !== started || !refcounts.has(key)) return;
+        if (force !== 'discard' && current) {
+          if (
+            content.revision &&
+            current.content.revision === content.revision &&
+            current.content.format === content.format
+          )
+            return;
+          if (current.text !== current.saved) {
+            set((s) => ({
+              drafts: {
+                ...s.drafts,
+                [key]: {
+                  ...current,
+                  error: '文件已在外部修改。你的草稿仍在，请另存或重新载入后编辑。',
+                },
               },
-            },
-          }));
-          return;
+            }));
+            return;
+          }
         }
-      }
-      set((s) => ({
-        drafts: {
-          ...s.drafts,
-          [key]: {
-            content,
-            text: content.text ?? '',
-            saved: content.text ?? '',
-            saving: false,
-            error: null,
+        set((s) => ({
+          drafts: {
+            ...s.drafts,
+            [key]: {
+              content,
+              text: content.text ?? '',
+              saved: content.text ?? '',
+              saving: false,
+              error: null,
+            },
           },
-        },
-      }));
-    })().finally(() => loading.delete(key));
+        }));
+      })
+      .catch((error) => {
+        if (loading.get(key) === work && get().drafts[key] === started) throw error;
+      })
+      .finally(() => {
+        if (loading.get(key) === work) loading.delete(key);
+      });
     loading.set(key, work);
     return work;
   },
@@ -127,6 +129,7 @@ export const useNoteDrafts = create<Store>((set, get) => ({
       return true;
     }
     refcounts.delete(key);
+    loading.delete(key);
     const timer = scheduledSaves.get(key);
     if (timer) {
       clearTimeout(timer);

@@ -2,6 +2,7 @@ import 'katex/dist/katex.min.css';
 
 import type { ComponentProps } from 'react';
 import ayuDark from '@shikijs/themes/ayu-dark';
+import { cjk } from '@streamdown/cjk';
 import { createCodePlugin } from '@streamdown/code';
 import { createMathPlugin } from '@streamdown/math';
 import type { MermaidConfig } from '@streamdown/mermaid';
@@ -59,6 +60,7 @@ const syntaxTheme = { ...ayuDark, name: 'dela-syntax', colorReplacements: syntax
  * controls 走对象式配置时子项默认全开，不需要的必须显式关闭。
  */
 const chatStreamdownPlugins = {
+  cjk,
   code: createCodePlugin({ themes: [syntaxTheme, syntaxTheme] }),
   math: createMathPlugin({ singleDollarTextMath: true }),
   mermaid: lazyMermaidPlugin,
@@ -108,7 +110,7 @@ function ChatTable({
   );
 }
 
-const chatComponents = { table: ChatTable };
+export const chatComponents = { table: ChatTable };
 
 // 水源主题链接免外链确认：主进程会把它交回应用内阅读。
 const chatLinkSafety: LinkSafetyConfig = {
@@ -151,6 +153,7 @@ export function ChatMarkdown({
       linkSafety={chatLinkSafety}
       mermaid={mermaidOptions()}
       mode={mode}
+      remend={{ katex: false }}
       plugins={plugins ? { ...chatStreamdownPlugins, ...plugins } : chatStreamdownPlugins}
       skipHtml
       translations={chatTranslations}

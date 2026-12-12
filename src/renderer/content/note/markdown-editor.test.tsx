@@ -4,6 +4,8 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EditorView } from '@codemirror/view';
+import { undo } from '@codemirror/commands';
+import { moveNoteView, noteViews } from './view-memory';
 import { MarkdownEditor, lineSeparatorOf } from './MarkdownEditor';
 
 let root: Root;
@@ -19,6 +21,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
+  noteViews.clear();
 });
 
 describe('lineSeparatorOf', () => {
@@ -31,6 +34,74 @@ describe('lineSeparatorOf', () => {
 });
 
 describe('MarkdownEditor', () => {
+  it('外部改写 CRLF 文件并追加内容后，按实际换行位置继续输入，支持磁盘换行变化', async () => {
+    const onChange = vi.fn();
+    const render = (value: string) =>
+      act(async () =>
+        root.render(
+          <MarkdownEditor value={value} filename="a.md" onChange={onChange} onSave={() => {}} />,
+        ),
+      );
+    await render('a\r\nbcd\r\nend');
+    const view = EditorView.findFromDOM(container.querySelector('.cm-editor') as HTMLElement)!;
+    for (const text of [
+      'a\r\nXcd\r\nend',
+      'a\r\nXcd\r\nend\r\nlast',
+      'a\nXcd\nend',
+      'a\r\nXcd\r\nend',
+    ]) {
+      await render(text);
+      expect(view.state.sliceDoc()).toBe(text);
+    }
+    expect(onChange).not.toHaveBeenCalled();
+    await act(async () =>
+      view.dispatch({ changes: { from: view.state.doc.line(2).to, insert: '!' } }),
+    );
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('a\r\nXcd!\r\nend');
+  });
+
+  it('重命名后保持撤销历史、光标和滚动位置，新的编辑只写入当前目标', async () => {
+    const before = vi.fn();
+    const after = vi.fn();
+    const editor = () =>
+      EditorView.findFromDOM(container.querySelector('.cm-editor') as HTMLElement)!;
+    await act(async () =>
+      root.render(
+        <MarkdownEditor
+          value="old"
+          editorStateKey="before"
+          filename="before.md"
+          onChange={before}
+          onSave={() => {}}
+        />,
+      ),
+    );
+    await act(async () =>
+      editor().dispatch({ changes: { from: 3, insert: '!' }, selection: { anchor: 4 } }),
+    );
+    editor().scrollDOM.scrollTop = 78;
+    moveNoteView('before', 'after');
+    await act(async () => root.render(null));
+    await act(async () =>
+      root.render(
+        <MarkdownEditor
+          value="old!"
+          editorStateKey="after"
+          filename="after.md"
+          onChange={after}
+          onSave={() => {}}
+        />,
+      ),
+    );
+    expect(editor().state.selection.main.head).toBe(4);
+    expect(editor().scrollDOM.scrollTop).toBe(78);
+    await act(async () => {
+      expect(undo(editor())).toBe(true);
+    });
+    expect(before).toHaveBeenCalledExactlyOnceWith('old!');
+    expect(after).toHaveBeenCalledExactlyOnceWith('old');
+  });
+
   it.each([
     ['CRLF', '第一行\r\n第二行\r\n', '第一行\r\n第二行!\r\n'],
     ['LF', '第一行\n第二行\n', '第一行\n第二行!\n'],

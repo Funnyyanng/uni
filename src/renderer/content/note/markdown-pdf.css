@@ -66,7 +66,7 @@ html[data-markdown-pdf] #root {
   display: table-header-group;
 }
 
-[data-markdown-pdf] :is(tr, img, .katex-display, [data-pdf-mermaid]) {
+[data-markdown-pdf] :is(tr, img, aside, .katex-display, [data-pdf-mermaid]) {
   break-inside: avoid;
 }
 
@@ -96,6 +96,6 @@ html[data-markdown-pdf] #root {
   padding-right: 0 !important;
 }
 
-[data-markdown-pdf] button {
+[data-markdown-pdf] button:not([data-streamdown='link']) {
   display: none !important;
 }

@@ -33,6 +33,26 @@ afterEach(() => {
 beforeEach(() => vi.useFakeTimers());
 
 describe('draft relocation', () => {
+  it('改名切换 Markdown 格式时仍保留原有正文和版本', async () => {
+    installDela(
+      async () => ({ ...content }),
+      async () => 'saved',
+    );
+    const store = useNoteDrafts.getState();
+    await store.acquire('/repo/old.md');
+    store.relocatePaths('/repo/old.md', '/repo/old.txt');
+    expect(useNoteDrafts.getState().drafts['/repo/old.txt']?.content).toEqual({
+      ...content,
+      title: 'old.txt',
+      format: 'text',
+    });
+    store.relocatePaths('/repo/old.txt', '/repo/new.md');
+    expect(useNoteDrafts.getState().drafts['/repo/new.md']?.content).toEqual({
+      ...content,
+      title: 'new.md',
+    });
+  });
+
   it('移动 Mac 目录保留文件名和正文，不迁移同前缀的兄弟文件草稿', () => {
     const draft = { content, text: 'unsaved', saved: 'old', saving: false, error: null };
     const child = '/repo/a/note\\draft.md';
@@ -155,6 +175,68 @@ describe('draft save mutex', () => {
 });
 
 describe('draft acquire', () => {
+  it.each(['success', 'error'])(
+    'only accepts the latest read when an old %s arrives after it',
+    async (result) => {
+      const key = 'reordered-' + result;
+      const stale = Promise.withResolvers<DocumentContent>();
+      const { readMock } = installDela(
+        async () => ({ ...content, text: 'latest', revision: 'r2' }),
+        async () => 'saved',
+      );
+      readMock.mockReturnValueOnce(stale.promise);
+      const store = useNoteDrafts.getState();
+      const opening = store.acquire(key);
+      await store.refresh(key);
+      if (result === 'error') stale.reject(new Error('obsolete'));
+      else stale.resolve(content);
+      await opening;
+      expect(useNoteDrafts.getState().drafts[key]?.text).toBe('latest');
+    },
+  );
+
+  it('does not adopt a closed tab’s pending read after reopening the same file', async () => {
+    const key = 'reopen-read';
+    const stale = Promise.withResolvers<DocumentContent>();
+    const { readMock } = installDela(
+      async () => ({ ...content, text: 'reopened', revision: 'r2' }),
+      async () => 'saved',
+    );
+    readMock.mockReturnValueOnce(stale.promise);
+    const store = useNoteDrafts.getState();
+    const opening = store.acquire(key);
+    await store.release(key);
+    const reopened = store.acquire(key);
+    stale.resolve(content);
+    await Promise.all([opening, reopened]);
+    expect(useNoteDrafts.getState().drafts[key]?.text).toBe('reopened');
+    await store.release(key);
+    await store.refresh(key);
+    expect(readMock).toHaveBeenCalledTimes(2);
+    expect(useNoteDrafts.getState().drafts[key]).toBeUndefined();
+  });
+
+  it('requires explicit discard before reloading a dirty draft even on a forced read', async () => {
+    const key = 'discard';
+    let disk = content;
+    installDela(
+      async () => ({ ...disk }),
+      async () => 'saved',
+    );
+    const store = useNoteDrafts.getState();
+    await store.acquire(key);
+    store.edit(key, 'unsaved');
+    disk = { ...content, text: 'external', revision: 'r2' };
+    await store.acquire(key, true);
+    expect(useNoteDrafts.getState().drafts[key]?.text).toBe('unsaved');
+    await store.acquire(key, 'discard');
+    expect(useNoteDrafts.getState().drafts[key]).toMatchObject({
+      text: 'external',
+      saved: 'external',
+      error: null,
+    });
+  });
+
   it('refreshes each AI write without waiting for the session to finish', async () => {
     let disk = { ...content };
     installDela(

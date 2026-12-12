@@ -167,3 +167,24 @@ it('导出使用当前草稿快照，取消保存不会重载或改写 Markdown'
   expect(save).not.toHaveBeenCalled();
   expect(acquire).not.toHaveBeenCalled();
 });
+
+it('外部读取失败后，重试仍需确认才可放弃未保存文本', async () => {
+  await open();
+  await act(async () => source.edit(key, '保留我的草稿'));
+  vi.mocked(window.dela!.workspace.read).mockRejectedValueOnce(new Error('文件读取失败'));
+  await act(async () => changed!());
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain('文件读取失败');
+  disk = { ...disk, text: '磁盘版本', revision: 'r2' };
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>('[role="alert"] button')!.click(),
+  );
+  const dialog = document.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent).toContain('未保存');
+  expect(useNoteDrafts.getState().drafts[key]?.text).toBe('保留我的草稿');
+  await act(async () =>
+    Array.from(dialog.querySelectorAll('button'))
+      .find((button) => button.textContent === '重新载入')!
+      .click(),
+  );
+  expect(useNoteDrafts.getState().drafts[key]?.text).toBe('磁盘版本');
+});
