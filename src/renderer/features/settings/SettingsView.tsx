@@ -44,7 +44,7 @@ export function SettingsView({
   theme,
   zoom,
 }: SettingsViewProps) {
-  const [section, setSection] = useState<SettingsSectionId>('general');
+  const [section, setSection] = useState<SettingsSectionId>(sectionRequest?.section ?? 'general');
 
   useEffect(() => {
     if (sectionRequest) setSection(sectionRequest.section);
@@ -53,7 +53,7 @@ export function SettingsView({
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-surface md:flex-row">
       <SettingsNav onSectionChange={setSection} value={section} />
-      <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-width:none]">
+      <div key={section} className="min-h-0 min-w-0 flex-1 overflow-y-auto">
         {/* 内容宽度 912px = 原 760px 增大 20%（用户裁决，2026-10-06）。 */}
         <div className="mx-auto w-full max-w-[57rem] px-4 pb-8 pt-5 md:px-10 md:pt-8">
           {section === 'general' && <GeneralSection />}

@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { DelaApi } from '../../../shared/api';
 import type { ExecutionJob } from '../../../shared/jobs';
+import { shanghaiDate, addDays } from '../../../shared/life';
 import { TodayView } from './TodayView';
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
@@ -62,8 +63,8 @@ beforeEach(async () => {
         todoId: 'canvas:1',
         source: 'deadline',
         title: '课程作业截止',
-        startAt: '2026-10-30T15:59:00Z',
-        endAt: '2026-10-30T15:59:00Z',
+        startAt: `${shanghaiDate()}T23:59:00+08:00`,
+        endAt: `${shanghaiDate()}T23:59:00+08:00`,
       },
     ],
     coverage: { warnings: [] },
@@ -95,7 +96,7 @@ afterEach(async () => {
 });
 it('uses shared pending items, gives actions without a chat redirect, and displays DDL as a point', async () => {
   expect(host.textContent).toContain('课程作业');
-  expect(host.textContent).toContain('先看重要事项');
+  expect(host.textContent).toContain('优先事项');
   expect(host.textContent).toContain('23:59');
   expect(host.textContent).not.toContain('23:29');
   const complete = host.querySelector<HTMLButtonElement>('[aria-label="完成 买书"]')!;
@@ -174,6 +175,18 @@ it('shows a completed practice group in recent results without requiring an extr
   await act(async () => root.render(<TodayView />));
   expect(host.querySelectorAll('[data-job="practice"]')).toHaveLength(1);
   expect(host.textContent).toContain('密码学仿射密码练习');
+  const knowledge: ExecutionJob = {
+    ...mocks.jobs[0]!,
+    id: 'old',
+    action: 'knowledge',
+    title: '知识库',
+    resultRefs: [{ kind: 'course-knowledge', courseId: 7, title: '打开课程知识库' }],
+  };
+  mocks.jobs.push(knowledge, { ...knowledge, id: 'new', updatedAt: 5 });
+  await act(async () => root.render(<TodayView />));
+  expect(
+    [...host.querySelectorAll('article[data-job]')].map((item) => item.getAttribute('data-job')),
+  ).toEqual(['new', 'practice']);
 });
 
 it('opens the specific Canvas assignment from the priority list and its schedule deadline', async () => {
@@ -188,4 +201,42 @@ it('opens the specific Canvas assignment from the priority list and its schedule
     event.click();
   });
   expect(mocks.openTodo.mock.calls).toEqual([['canvas:1'], ['canvas:1']]);
+});
+
+it('switches days from the same weekly snapshot and keeps the priority list independent', async () => {
+  const tomorrow = addDays(shanghaiDate(), 1);
+  mocks.getSchedule.mockResolvedValue({
+    items: [
+      {
+        id: 1,
+        source: 'course',
+        title: '明日课程',
+        startAt: `${tomorrow}T09:00:00+08:00`,
+        endAt: `${tomorrow}T10:00:00+08:00`,
+      },
+      {
+        id: 2,
+        source: 'event',
+        title: '午夜结束',
+        startAt: `${shanghaiDate()}T23:00:00+08:00`,
+        endAt: `${tomorrow}T00:00:00+08:00`,
+      },
+    ],
+    coverage: { warnings: [] },
+  });
+  await act(async () => todoListener());
+  const before = mocks.getSchedule.mock.calls.length;
+  expect(host.textContent).toContain('午夜结束');
+  await act(async () =>
+    host.querySelector<HTMLButtonElement>(`[aria-label^="${tomorrow}"]`)!.click(),
+  );
+  expect(host.textContent).not.toContain('午夜结束');
+  expect(host.textContent).toContain('明日课程');
+  expect(mocks.getSchedule.mock.calls.length).toBe(before);
+  expect(host.textContent).toContain('买书');
+  await act(async () =>
+    [...host.querySelectorAll('button')].find((button) => button.textContent === '已逾期')!.click(),
+  );
+  expect(host.textContent).not.toContain('买书');
+  expect(host.textContent).toContain('明日课程');
 });

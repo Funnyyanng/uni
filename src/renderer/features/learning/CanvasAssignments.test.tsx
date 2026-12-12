@@ -6,14 +6,15 @@ import type { LearningState, LearningTask } from '../../../shared/learning';
 import type { TodoItem, TodoState } from '../../../shared/todo';
 import { CanvasAssignments } from './CanvasAssignments';
 
-const { startLearning, openProject, openLink } = vi.hoisted(() => ({
+const { startLearning, openProject, openDocument, openLink } = vi.hoisted(() => ({
   startLearning: vi.fn<typeof import('./start-learning').startLearning>(async () => {}),
   openProject: vi.fn(),
+  openDocument: vi.fn(),
   openLink: vi.fn(async () => {}),
 }));
 vi.mock('./start-learning', () => ({ startLearning }));
 vi.mock('../../navigation/view', () => ({
-  useNavigationStore: { getState: () => ({ openProject }) },
+  useNavigationStore: { getState: () => ({ openProject, openDocument }) },
 }));
 
 const state: LearningState = {
@@ -159,7 +160,9 @@ it('preserves pending eligibility of checked local work and reuses the matching 
     dueAt: null,
     status: 'checked',
     requirements: [],
-    deliverables: [],
+    deliverables: [
+      { id: 'pdf', path: '/semester/1/答案.pdf', description: '试卷', revision: 'v1' },
+    ],
     evidence: [],
     findings: [],
     checks: [],
@@ -173,7 +176,14 @@ it('preserves pending eligibility of checked local work and reuses the matching 
     tasks: [task],
   };
   await act(async () => root.render(<CanvasAssignments state={withWork} reload={0} />));
-  expect(host.textContent).toContain('本地：已复核（提交状态见上方）');
+  expect(host.textContent).toContain('本地成果 1 份 · 已复核');
+  expect(host.textContent).toContain('Canvas 未提交');
+  expect(button('更新答案：作业1').disabled).toBe(false);
+  openProject.mockReturnValueOnce(true);
+  await act(async () => button('答案.pdf').click());
+  expect(openProject).toHaveBeenCalledWith('project-1');
+  expect(openDocument).toHaveBeenCalledWith('/semester/1/答案.pdf', { keep: true });
+  expect(startLearning).not.toHaveBeenCalled();
   await act(async () => button('检查答案：作业1').click());
   expect(startLearning).toHaveBeenCalledWith(withWork.courses[0], 'review', task, {
     sources: [source],

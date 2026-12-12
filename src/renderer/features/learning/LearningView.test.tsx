@@ -8,6 +8,7 @@ import type {
   LearningState,
   LearningTask,
 } from '../../../shared/learning';
+import { useNavigationStore } from '../../navigation/view';
 import { LearningView } from './LearningView';
 import { learningPrompt } from './learning-prompt';
 import { PracticeReview } from './PracticeReview';
@@ -21,12 +22,20 @@ const { openChat, openProject, openDocument, putChat, refresh, toast } = vi.hois
   refresh: vi.fn(async () => {}),
   toast: vi.fn(),
 }));
-vi.mock('../../navigation/view', () => ({
-  useNavigationStore: Object.assign(
-    (select: (state: unknown) => unknown) => select({ practiceRequest: null }),
-    { getState: () => ({ openChat, openProject, openDocument, consumePracticeRequest: vi.fn() }) },
-  ),
-}));
+vi.mock('../../navigation/view', async () => {
+  const { create } = await import('zustand');
+  return {
+    useNavigationStore: create((set) => ({
+      openChat,
+      openProject,
+      openDocument,
+      consumePracticeRequest: vi.fn(),
+      practiceRequest: null,
+      learningTab: '作业',
+      setLearningTab: (learningTab: string) => set({ learningTab }),
+    })),
+  };
+});
 vi.mock('../../sessions/store', () => ({
   useSessions: { getState: () => ({ putChat, refresh }) },
 }));
@@ -111,6 +120,7 @@ const saveSelfReview = vi.fn();
 
 beforeEach(() => {
   useLearningJobs.setState({ jobs: [] });
+  useNavigationStore.setState({ learningTab: '作业' });
   localStorage.clear();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.clearAllMocks();
@@ -709,4 +719,15 @@ it('puts course tabs before progress and limits notes and practice progress to t
   expect(progress().getAttribute('data-course')).toBe('2');
   await act(async () => button('作业').click());
   expect(progress().getAttribute('data-course')).toBe('all');
+});
+
+it('separates all-course work and course questions without generating an answer on navigation', async () => {
+  await act(async () => root.render(<LearningView />));
+  expect(host.querySelector('[aria-label="课程问题"]')).toBeNull();
+  await act(async () => button('问这门课').click());
+  expect(host.querySelector('[aria-label="课程问题"]')).not.toBeNull();
+  expect(host.querySelector('[aria-label="选择作业"]')).toBeNull();
+  expect(ask).not.toHaveBeenCalled();
+  await act(async () => button('完成作业').click());
+  expect(host.querySelector('[aria-label="选择作业"]')).not.toBeNull();
 });

@@ -4,12 +4,14 @@ import { useJobs, useInitializeJobs } from '../jobs/store';
 import { JobCard, jobLabels } from '../jobs/JobCard';
 export function LearningJobProgress({
   projectId,
+  actions,
   courseId,
   compact = false,
   collapseDetails = false,
   domain = 'learning',
 }: {
   projectId?: string;
+  actions?: string[];
   courseId?: number;
   compact?: boolean;
   collapseDetails?: boolean;
@@ -20,6 +22,7 @@ export function LearningJobProgress({
   const matching = jobs.filter(
     (job) =>
       job.domain === domain &&
+      (!actions || actions.includes(job.action)) &&
       (!projectId || job.projectId === projectId) &&
       (courseId === undefined || job.courseId === courseId),
   );

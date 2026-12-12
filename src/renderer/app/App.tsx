@@ -2,6 +2,10 @@
 // 视图路由在 ./navigation；主题/缩放在 ./theme；通知镜像在 ./notifications；工作台在 workbench/WorkbenchShell。
 import { useCallback, useEffect, useState } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'framer-motion';
+import { Dialog } from 'radix-ui';
+import { X } from 'lucide-react';
+import { dialogOverlay, dialogPanel } from '../components/ui/motion';
+import { cn } from '../lib/utils';
 import { AppShell } from '../components/AppShell';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { MailView } from '../features/mail';
@@ -49,8 +53,7 @@ import { useAppearance } from './theme';
 import { WorkbenchShell } from '../workbench/WorkbenchShell';
 
 /** 项目会话导航的数据装配：sessions 镜像预热 + 按项目摘要（近期优先由 main 排序保证）。
- *  通用池（键 'general'）不入项目树，但保留镜像预热：会话标签标题解析（registry
- *  的 chatTitleOf）与通用聊天定位都读它。
+ *  通用池（键 'general'）供侧栏、会话标签和聊天定位共用。
  *  运行徽标不在此订阅：SessionRow 按行订阅 runs 镜像，run 事件不再全 App 重渲。 */
 function useSessionNavData(): { sessionsByProject: Record<string, NavSessionSummary[]> } {
   const lists = useSessions((state) => state.lists);
@@ -80,6 +83,7 @@ function useSessionNavData(): { sessionsByProject: Record<string, NavSessionSumm
   const sessionsByProject: Record<string, NavSessionSummary[]> = {};
   for (const project of projects)
     sessionsByProject[project.id] = toSummaries(lists[project.id] ?? []);
+  sessionsByProject.general = toSummaries(lists.general ?? []);
   return { sessionsByProject };
 }
 
@@ -128,7 +132,9 @@ export default function App() {
   const { theme, zoom, fontSize, changeTheme, changeZoom, changeFontSize } = useAppearance();
   const notifications = useNotifications(appVisible);
   const { sessionsByProject } = useSessionNavData();
-  const homeSessionId = useNavigationStore((state) => state.generalChat?.sessionId ?? null);
+  const homeSessionId = useNavigationStore(
+    (state) => state.generalChat?.sessionId ?? state.lastHomeSessionId,
+  );
   const workbenchSessionId = useWorkbenchLayout((state) => {
     const group = walkGroups(state.root).find((node) => node.id === state.focus);
     const active = group?.active;
@@ -265,10 +271,11 @@ export default function App() {
 
   // 全局搜索结果分发：chat 深链把旧 scope 身份归一到项目/通用池；course-file 落工作台预览标签。
   const openSearchResult = (result: GlobalSearchResult) => {
-    if (!leaveComposer(() => openSearchResult(result))) return;
+    if (result.target.page !== 'settings' && !leaveComposer(() => openSearchResult(result))) return;
     const navigation = useNavigationStore.getState();
     const target = result.target;
-    if (target.page === 'projects') navigation.openProject(target.entryId);
+    if (target.page === 'jobs') navigation.openJob(target.jobId);
+    else if (target.page === 'projects') navigation.openProject(target.entryId);
     else if (target.page === 'chat') navigation.openChat(target.sessionId, target.projectId);
     else if (target.page === 'mail') navigation.openMail(target.messageId);
     else if (target.page === 'sources') navigation.openDocument(`source:${target.sourceId}`);
@@ -299,6 +306,12 @@ export default function App() {
           onForward={() => void useNavigationStore.getState().goForward()}
           onMobileDrawerChange={setMobileDrawer}
           onNavigate={(next) => void useNavigationStore.getState().navigate(next)}
+          theme={theme}
+          onThemeChange={(next) =>
+            void changeTheme(next).catch((cause) =>
+              showToast({ variant: 'error', title: '切换主题失败', description: errorText(cause) }),
+            )
+          }
           onZoomChange={(next) =>
             void changeZoom(next).catch((cause) =>
               showToast({ variant: 'error', title: '调整缩放失败', description: errorText(cause) }),
@@ -398,27 +411,56 @@ export default function App() {
                       onOpen={notifications.openNotification}
                     />
                   )}
-                  {view === 'settings' && (
-                    <SettingsView
-                      fontSize={fontSize}
-                      onFontSizeChange={changeFontSize}
-                      onThemeChange={changeTheme}
-                      onOpenMail={() => void useNavigationStore.getState().navigate('mail')}
-                      onOpenShuiyuan={() => void useNavigationStore.getState().navigate('shuiyuan')}
-                      onOpenTimetable={() =>
-                        void useNavigationStore.getState().navigate('timetable')
-                      }
-                      onZoomChange={changeZoom}
-                      sectionRequest={settingsRequest ?? undefined}
-                      theme={theme}
-                      zoom={zoom}
-                    />
-                  )}
                 </ErrorBoundary>
               </motion.div>
             </AnimatePresence>
           </MotionConfig>
         </AppShell>
+      )}
+      {appVisible && (
+        <Dialog.Root
+          open={!!settingsRequest}
+          onOpenChange={(open) => {
+            if (!open) useNavigationStore.getState().closeSettings();
+          }}
+        >
+          <Dialog.Portal>
+            <Dialog.Overlay className={dialogOverlay} />
+            <Dialog.Content
+              aria-describedby={undefined}
+              className={cn(
+                dialogPanel,
+                'flex h-[min(48rem,90dvh)] w-[min(68rem,94vw)] flex-col overflow-hidden p-0',
+              )}
+            >
+              <Dialog.Title className="sr-only">Uni 设置</Dialog.Title>
+              <Dialog.Close asChild>
+                <Button
+                  aria-label="关闭设置"
+                  variant="ghost"
+                  size="icon-sm"
+                  className="absolute right-3 top-3 z-10 bg-surface"
+                >
+                  <X />
+                </Button>
+              </Dialog.Close>
+              <ErrorBoundary title="设置暂时无法打开">
+                <SettingsView
+                  fontSize={fontSize}
+                  onFontSizeChange={changeFontSize}
+                  onThemeChange={changeTheme}
+                  onOpenMail={() => void useNavigationStore.getState().navigate('mail')}
+                  onOpenShuiyuan={() => void useNavigationStore.getState().navigate('shuiyuan')}
+                  onOpenTimetable={() => void useNavigationStore.getState().navigate('timetable')}
+                  onZoomChange={changeZoom}
+                  sectionRequest={settingsRequest ?? undefined}
+                  theme={theme}
+                  zoom={zoom}
+                />
+              </ErrorBoundary>
+            </Dialog.Content>
+          </Dialog.Portal>
+        </Dialog.Root>
       )}
       {appVisible && (
         <GlobalSearchDialog

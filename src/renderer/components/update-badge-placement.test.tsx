@@ -57,6 +57,8 @@ function renderShell() {
       onOpenSession={noop}
       onOpenSources={noop}
       onSearch={noop}
+      theme="system"
+      onThemeChange={noop}
       onZoomChange={noop}
       projectId={null}
       runBadge={() => null}

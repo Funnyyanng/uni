@@ -7,6 +7,16 @@
 :root {
   /* 原生控件（日期/时间弹层、select 下拉）跟随主题亮暗渲染。 */
   color-scheme: light;
+  --ink-3: oklch(0.535 0.021 258);
+  --ink-2: oklch(0.438 0.022 258);
+  --page: oklch(0.974 0.004 255);
+  --inset: oklch(0.976 0.004 255);
+  --hover: oklch(0.945 0.007 255);
+  --hover-2: oklch(0.922 0.015 255);
+  --line: oklch(0.923 0.007 255);
+  --line-strong: oklch(0.874 0.011 255);
+  --bui-accent: oklch(0.553 0.176 255);
+  --bui-accent-ink: oklch(0.48 0.17 255);
   /* shadcn 语义变量统一映射到 beautiful-ui token（beautifului.css）：两套组件共享同一组
      冷灰阶、描边、圆角与明暗主题，这里不再另定颜色值。 */
   --radius: 0.625rem;
@@ -86,6 +96,17 @@
 /* 深色主题：app/theme.ts 把手动选择与跟随系统统一解析成 :root.dark。 */
 :root.dark {
   color-scheme: dark;
+  --bui-accent: oklch(0.735 0.142 253);
+  --bui-accent-ink: oklch(0.822 0.107 250);
+  --ink-2: oklch(0.812 0.012 255);
+  --ink-3: oklch(0.705 0.017 255);
+  --page: oklch(0.205 0.012 258);
+  --surface: oklch(0.253 0.011 258);
+  --inset: oklch(0.227 0.012 258);
+  --hover: oklch(0.32 0.015 258);
+  --hover-2: oklch(0.367 0.029 258);
+  --line: oklch(0.349 0.013 258);
+  --line-strong: oklch(0.427 0.016 258);
   --drop-target: oklch(0.297 0.036 255);
   --cal-rose-bg: oklch(0.304 0.032 18);
   --cal-rose-text: oklch(0.871 0.048 18);
@@ -212,7 +233,8 @@
 
 @theme inline {
   --color-code: var(--syntax-bg);
-  --font-sans: Inter, 'Segoe UI Variable', 'Microsoft YaHei UI', sans-serif;
+  --font-sans:
+    system-ui, -apple-system, 'Segoe UI Variable', 'PingFang SC', 'Microsoft YaHei UI', sans-serif;
   --font-script: Italianno, cursive;
   /* 字号 token：数值即默认根字号（16px）下的像素，值一律由 rem 派生——设置 › 外观 › 字号
      改的是根元素 font-size，这一组与全部 rem 间距、图标一起缩放。
@@ -523,4 +545,19 @@
   .animate-spin {
     animation-duration: 1s !important;
   }
+}
+
+#main-nav nav[aria-label='功能入口'] button[aria-current='page'] {
+  background: var(--bui-accent-tint);
+  color: var(--bui-accent-ink);
+  font-weight: 600;
+}
+#main-nav button:focus-visible,
+#main-nav summary:focus-visible {
+  outline: 2px solid var(--bui-accent);
+  outline-offset: -2px;
+}
+#main-nav,
+#main-nav button {
+  user-select: none;
 }

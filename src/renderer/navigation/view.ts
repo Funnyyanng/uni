@@ -48,7 +48,11 @@ export interface GeneralChatPulse {
   seq: number;
 }
 
+type LearningTab = '作业' | '笔记' | '练习' | '知识库';
+
 interface NavigationState {
+  learningTab: LearningTab;
+  setLearningTab(tab: LearningTab): void;
   view: AppView;
   /** 当前工作台项目；null = 通用池。 */
   projectId: string | null;
@@ -101,6 +105,7 @@ interface NavigationState {
   consumePracticeRequest(): void;
   openLife(date?: string): boolean;
   openSettings(section?: SettingsSectionId): boolean;
+  closeSettings(): void;
   openShuiyuanTopic(topicId: number, postNumber?: number): void;
   /** 新建项目弹窗（先回到工作台）。 */
   newProject(): boolean;
@@ -113,6 +118,7 @@ interface NavigationState {
 interface NavigationRoute {
   view: AppView;
   projectId: string | null;
+  learningTab?: LearningTab;
   assignmentId?: string;
 }
 
@@ -122,6 +128,7 @@ function routeOf(state: NavigationState): NavigationRoute {
   return {
     view: state.view,
     projectId: state.projectId,
+    ...(state.view === 'learning' ? { learningTab: state.learningTab } : {}),
     ...(state.view === 'learning' && state.assignmentRequest
       ? { assignmentId: state.assignmentRequest.id }
       : {}),
@@ -166,6 +173,8 @@ export const useNavigationStore = create<NavigationState>((set, get) => {
   };
   return {
     view: 'today',
+    learningTab: '作业',
+    setLearningTab: (learningTab) => set({ learningTab }),
     projectId: null,
     backStack: [],
     forwardStack: [],
@@ -195,19 +204,25 @@ export const useNavigationStore = create<NavigationState>((set, get) => {
     },
     openPracticeGroup: (courseId, groupId) => {
       if (!get().navigate('learning')) return false;
-      set({ assignmentRequest: null, practiceRequest: { courseId, groupId, seq: ++pulseSeq } });
+      set({
+        learningTab: '练习',
+        assignmentRequest: null,
+        practiceRequest: { courseId, groupId, seq: ++pulseSeq },
+      });
       return true;
     },
     consumePracticeRequest: () => set({ practiceRequest: null }),
     openLearningScope: (courseId, action) => {
       if (!get().navigate('learning')) return false;
+      const tab = action === 'knowledge' ? '知识库' : action === 'notes' ? '笔记' : '练习';
       set({
+        learningTab: tab,
         assignmentRequest: null,
         practiceRequest: {
           courseId,
           groupId: '',
           seq: ++pulseSeq,
-          tab: action === 'knowledge' ? '知识库' : action === 'notes' ? '笔记' : '练习',
+          tab,
         },
       });
       return true;
@@ -215,10 +230,16 @@ export const useNavigationStore = create<NavigationState>((set, get) => {
 
     navigate: (next) => {
       const state = get();
-      if (next === state.view) return true;
+      if (next === 'settings') return state.openSettings();
+      if (next === state.view) {
+        if (state.settingsRequest) state.closeSettings();
+        return true;
+      }
       if (!leaveComposer(() => get().navigate(next))) return false;
       set({
         view: next,
+        learningTab: '作业',
+        jobRequestId: null,
         ...(next === 'home' ? { projectId: null } : {}),
         backStack: [...state.backStack, routeOf(state)],
         forwardStack: [],
@@ -239,6 +260,8 @@ export const useNavigationStore = create<NavigationState>((set, get) => {
       rememberProject(prev.projectId);
       set({
         view: prev.view,
+        learningTab: prev.learningTab ?? '作业',
+        jobRequestId: null,
         projectId: prev.projectId,
         backStack: state.backStack.slice(0, -1),
         forwardStack: [routeOf(state), ...state.forwardStack],
@@ -259,6 +282,8 @@ export const useNavigationStore = create<NavigationState>((set, get) => {
       rememberProject(next.projectId);
       set({
         view: next.view,
+        learningTab: next.learningTab ?? '作业',
+        jobRequestId: null,
         projectId: next.projectId,
         backStack: [...state.backStack, routeOf(state)],
         forwardStack: state.forwardStack.slice(1),
@@ -366,7 +391,7 @@ export const useNavigationStore = create<NavigationState>((set, get) => {
     openTodo: (id) => {
       if (id.startsWith('canvas:')) {
         if (!get().navigate('learning')) return false;
-        set({ assignmentRequest: { id }, practiceRequest: null });
+        set({ assignmentRequest: { id }, practiceRequest: null, learningTab: '作业' });
         return true;
       }
       if (!get().navigate('todo')) return false;
@@ -375,10 +400,11 @@ export const useNavigationStore = create<NavigationState>((set, get) => {
     },
 
     openSettings: (section) => {
-      if (!get().navigate('settings')) return false;
-      set({ settingsRequest: section ? { section } : null });
+      set({ settingsRequest: { section: section ?? 'general' } });
       return true;
     },
+
+    closeSettings: () => set({ settingsRequest: null }),
 
     openShuiyuanTopic: (topicId, postNumber) => {
       get().navigate('shuiyuan');

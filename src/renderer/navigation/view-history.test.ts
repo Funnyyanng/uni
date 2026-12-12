@@ -84,3 +84,42 @@ describe('导航历史', () => {
     expect(useNavigationStore.getState().projectId).toBeNull();
   });
 });
+
+it('opens settings in place without discarding the current assignment or navigation history', () => {
+  seed('workbench', 'p1');
+  const nav = useNavigationStore.getState();
+  nav.openTodo('canvas:1:2');
+  const { backStack, assignmentRequest } = useNavigationStore.getState();
+  nav.navigate('settings');
+  expect(useNavigationStore.getState()).toMatchObject({
+    view: 'learning',
+    settingsRequest: { section: 'general' },
+    assignmentRequest,
+    backStack,
+  });
+  nav.openSettings('providers');
+  expect(useNavigationStore.getState().settingsRequest).toEqual({ section: 'providers' });
+  nav.closeSettings();
+  expect(useNavigationStore.getState()).toMatchObject({
+    view: 'learning',
+    settingsRequest: null,
+    assignmentRequest,
+    backStack,
+  });
+  nav.goBack();
+  expect(useNavigationStore.getState().projectId).toBe('p1');
+});
+
+it('returns to the course question after opening a cited page, with assignments still the default on fresh entry', () => {
+  seed('home', null);
+  const nav = useNavigationStore.getState();
+  nav.navigate('learning');
+  nav.setLearningTab('知识库');
+  nav.openProject('p1');
+  nav.openDocument('/notes/source.pdf', { page: 3 });
+  nav.goBack();
+  expect(useNavigationStore.getState()).toMatchObject({ view: 'learning', learningTab: '知识库' });
+  nav.navigate('today');
+  nav.navigate('learning');
+  expect(useNavigationStore.getState().learningTab).toBe('作业');
+});

@@ -174,3 +174,30 @@ it.each([undefined, 'r-1'])('项目菜单提供独立的移除确认入口（rem
       .click();
   });
 });
+
+it('separates pinned and recent general chats, supports folding, and reopens the exact chat', async () => {
+  const onOpen = vi.fn();
+  await act(async () =>
+    root.render(
+      <ProjectSessionNav
+        onNewProject={() => {}}
+        onOpenGeneralChat={() => {}}
+        onOpenProject={() => {}}
+        onOpenSession={onOpen}
+        runBadge={() => null}
+        sessionsByProject={{
+          general: recent.map((session, i) => ({ ...session, pinned: i === 0 })),
+        }}
+      />,
+    ),
+  );
+  const pinned = container.querySelector('[aria-label="置顶"]')!;
+  const regular = container.querySelector('[aria-label="最近对话"]')!;
+  expect(pinned.textContent).toContain('kankan?');
+  expect(regular.textContent).not.toContain('kankan?');
+  await act(async () => sessionRow('第四个对话').querySelector('button')!.click());
+  expect(onOpen).toHaveBeenCalledWith('s-4');
+  await act(async () => regular.querySelector('button')!.click());
+  expect(regular.textContent).not.toContain('第四个对话');
+  expect(pinned.textContent).toContain('kankan?');
+});

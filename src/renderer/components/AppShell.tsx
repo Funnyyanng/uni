@@ -39,7 +39,8 @@ import {
   type NavSessionSummary,
   type SessionRunBadge,
 } from '../navigation/ProjectSessionNav';
-import { zoomLevels, type ZoomPreference } from '../../shared/api';
+import { QuickPreferences } from '../navigation/QuickPreferences';
+import { zoomLevels, type ThemePreference, type ZoomPreference } from '../../shared/api';
 import { acceleratorKeys, matchShortcut, shortcutGroups } from '../../shared/keybindings';
 import {
   DropdownMenu,
@@ -151,6 +152,8 @@ type AppShellProps = {
   onForward: () => void;
   canBack: boolean;
   canForward: boolean;
+  theme: ThemePreference;
+  onThemeChange: (next: ThemePreference) => void;
   zoom: ZoomPreference;
   onZoomChange: (zoom: ZoomPreference) => void;
   children: ReactNode;
@@ -185,6 +188,8 @@ export function AppShell({
   onForward,
   canBack,
   canForward,
+  theme,
+  onThemeChange,
   zoom,
   onZoomChange,
   children,
@@ -205,7 +210,11 @@ export function AppShell({
   activeTabIsChat,
   onNavigateBusiness,
 }: AppShellProps) {
-  const [sidebarWidth, setSidebarWidth] = useState(200);
+  const [sidebarWidth, setSidebarWidth] = useState(() => {
+    const stored = Number(localStorage.getItem('uni.sidebar.width'));
+    return stored >= 200 && stored <= 360 ? stored : 224;
+  });
+  const settingsOpen = useNavigationStore((state) => !!state.settingsRequest);
   const bindings = useShortcuts((state) => state.bindings);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
     try {
@@ -250,6 +259,9 @@ export function AppShell({
 
   // 视口钳制：壳侧栏渲染宽度不超过视口约 28%（下限 200），给内容区保留可用宽度；
   // 用户拖拽偏好保留原值，仅渲染时钳制（与目录侧栏的钳制合计 ≤ 约 56% 视口）。
+  useEffect(() => {
+    if (!sidebarResizing) localStorage.setItem('uni.sidebar.width', String(sidebarWidth));
+  }, [sidebarResizing, sidebarWidth]);
   const effectiveSidebarWidth = Math.min(
     sidebarWidth,
     Math.max(200, Math.round(viewportWidth * 0.28)),
@@ -336,7 +348,7 @@ export function AppShell({
   }, []);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing) return;
+      if (event.isComposing || event.defaultPrevented) return;
       // 动作由键位表解析：用户改键后此处无需改动，未绑定/未命中即不拦截。
       const action = matchShortcut(useShortcuts.getState().bindings, event, 'global', platform);
       if (!action) return;
@@ -492,7 +504,7 @@ export function AppShell({
                 );
               })}
               <button
-                aria-current={view === 'settings' ? 'page' : undefined}
+                aria-current={settingsOpen ? 'page' : undefined}
                 aria-label="设置"
                 className={chromeIconButton}
                 onClick={() => navigate('settings')}
@@ -714,10 +726,10 @@ export function AppShell({
           <div className="flex h-11 shrink-0 items-center gap-1.5 px-1">
             {/* 纯品牌展示；回首页由下方「首页」行承担，避免相邻双入口。 */}
             <div className="flex min-w-0 items-center gap-2 px-1 py-0.5">
-              <DelaBrand className="h-[1.125rem] w-auto" />
+              <DelaBrand className="h-6 w-auto" />
               <span
                 className={cn(
-                  'text-15 font-semibold tracking-tight text-ink',
+                  'text-lg font-semibold tracking-tight text-ink',
                   labelFade,
                   sidebarCollapsed && 'opacity-0',
                 )}
@@ -759,9 +771,11 @@ export function AppShell({
                 />
               )}
             </button>
+          </div>
+          <div className="mb-3 mt-1">
             <button
               aria-label="搜索"
-              className={chromeIconButton}
+              className="flex h-8 w-full items-center gap-2 rounded-control bg-surface px-2.5 text-13 text-ink-3 shadow-hairline transition hover:text-ink hover:shadow-btn"
               onClick={() => {
                 onMobileDrawerChange?.(null);
                 onSearch();
@@ -770,6 +784,10 @@ export function AppShell({
               type="button"
             >
               <Search className="size-4" strokeWidth={1.8} />
+              <span>搜索</span>
+              <kbd className="ml-auto text-xs">
+                {acceleratorKeys(bindings['global-search'] ?? '', platform).join(' ')}
+              </kbd>
             </button>
           </div>
           <ProjectSessionNav
@@ -778,6 +796,7 @@ export function AppShell({
               view === 'timetable' ||
               view === 'classroom' ||
               view === 'shuiyuan' ||
+              view === 'cloud-drive' ||
               view === 'today' ||
               view === 'jobs' ||
               view === 'life' ||
@@ -787,12 +806,19 @@ export function AppShell({
                 : null
             }
             activeProjectId={view === 'workbench' ? projectId : null}
-            activeSessionId={view === 'home' ? null : activeSessionId}
+            activeSessionId={activeSessionId}
             collapsed={!narrow && sidebarCollapsed}
             generalChatActive={view === 'home'}
             onDeleteSession={onDeleteSession}
-            onNewChat={(id) => void useNavigationStore.getState().newChat(id)}
-            onNavigateBusiness={onNavigateBusiness}
+            onNewChat={(id) => {
+              if (id === null) useNavigationStore.getState().openGeneralChat(true);
+              else void useNavigationStore.getState().newChat(id);
+              if (narrow) onMobileDrawerChange?.(null);
+            }}
+            onNavigateBusiness={(id) => {
+              onNavigateBusiness(id);
+              if (narrow) onMobileDrawerChange?.(id === 'mail' ? 'mail' : null);
+            }}
             onNewProject={() => {
               onNewProject();
               if (narrow) onMobileDrawerChange?.(null);
@@ -805,7 +831,10 @@ export function AppShell({
               onOpenProject(id);
               if (narrow) onMobileDrawerChange?.(null);
             }}
-            onOpenSession={onOpenSession}
+            onOpenSession={(id) => {
+              onOpenSession(id);
+              if (narrow) onMobileDrawerChange?.(null);
+            }}
             onOpenSources={() => {
               onOpenSources();
               if (narrow) onMobileDrawerChange?.(null);
@@ -814,18 +843,25 @@ export function AppShell({
             sessionsByProject={sessionsByProject}
             sourcesActive={sourcesActive}
           />
-          <div className="grid shrink-0 gap-0.5 pt-2">
+          <div className="mt-2 flex shrink-0 items-center gap-1 border-t border-line pt-2">
             <button
-              aria-current={view === 'settings' ? 'page' : undefined}
-              className={navRow(view === 'settings')}
+              aria-current={settingsOpen ? 'page' : undefined}
+              className={cn(navRow(settingsOpen), 'flex-1')}
+              aria-haspopup="dialog"
               onClick={() => navigate('settings')}
               type="button"
             >
-              <Settings className={navIcon(view === 'settings')} strokeWidth={1.8} />
+              <Settings className={navIcon(settingsOpen)} strokeWidth={1.8} />
               <span className={cn('truncate', labelFade, sidebarCollapsed && 'opacity-0')}>
                 设置
               </span>
             </button>
+            <QuickPreferences
+              theme={theme}
+              onThemeChange={onThemeChange}
+              zoom={zoom}
+              stepZoom={stepZoom}
+            />
           </div>
         </div>
         <div

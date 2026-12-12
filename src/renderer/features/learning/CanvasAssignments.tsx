@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { FileText, RefreshCw } from 'lucide-react';
 import type { LearningState } from '../../../shared/learning';
 import type { TodoItem, TodoState } from '../../../shared/todo';
 import { todoStatusLabels } from '../../../shared/todo';
@@ -11,7 +11,16 @@ import { TodoSheet } from '../todo/TodoSheet';
 import { startLearning } from './start-learning';
 
 function dateLabel(value: string | null | undefined) {
-  return value ? new Date(value).toLocaleString('zh-CN') : '未公布';
+  return value
+    ? new Date(value).toLocaleString('zh-CN', {
+        timeZone: 'Asia/Shanghai',
+        year: 'numeric',
+        month: 'numeric',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+    : '未公布';
 }
 
 export function CanvasAssignments({
@@ -57,6 +66,7 @@ export function CanvasAssignments({
       );
     };
     const unsubscribe = api.onUpdate(accept);
+    const timer = setInterval(() => setNow(Date.now()), 60000);
     void (async () => {
       try {
         accept(await api.getState());
@@ -69,6 +79,7 @@ export function CanvasAssignments({
     })();
     return () => {
       active = false;
+      clearInterval(timer);
       unsubscribe();
     };
   }, [reload, revision]);
@@ -152,12 +163,17 @@ export function CanvasAssignments({
   const close = () => useNavigationStore.getState().closeAssignment();
 
   return (
-    <section aria-label="选择作业" className="space-y-4 rounded-card border border-line p-4">
+    <section aria-label="选择作业" className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="text-15 font-medium">Canvas 未提交作业 · 所有课程</h2>
+          <h2 className="text-base font-semibold">
+            Canvas 未提交作业{' '}
+            <span className="ml-1 text-13 font-normal tabular-nums text-ink-3">
+              {todos ? pending.length : ''}
+            </span>
+          </h2>
           <p className="mt-1 text-xs leading-relaxed text-ink-3">
-            按 Canvas 提交状态筛选，包含逾期作业。本地已复核的答案仍需你提交。
+            含逾期与需重新提交的作业。完成后请自行提交至 Canvas。
           </p>
         </div>
         <Button
@@ -195,7 +211,7 @@ export function CanvasAssignments({
             setCourseId(event.target.value);
             setSelected([]);
           }}
-          className="h-8 max-w-80 rounded-control bg-field px-3 text-13 text-ink shadow-hairline"
+          className="h-8 max-w-full sm:max-w-80 rounded-control bg-field px-3 text-13 text-ink shadow-hairline"
         >
           <option value="all">所有课程（{courseNames.size} 门）</option>
           {[...courseNames].map(([id, name]) => (
@@ -238,11 +254,12 @@ export function CanvasAssignments({
               const task = taskFor(item);
               const fresh = courseFresh(item);
               const busy = running.includes(item.id);
+              const remaining = item.dueAt ? Date.parse(item.dueAt) - now : Infinity;
               return (
                 <li key={item.id} className="flex flex-wrap items-start gap-3 py-4">
                   <input
                     type="checkbox"
-                    className="mt-1"
+                    className="mt-1 size-4 accent-bui-accent"
                     aria-label={`选择作业：${item.courseName} · ${item.title}`}
                     checked={selected.includes(item.id)}
                     disabled={!course || !fresh || busy}
@@ -255,7 +272,7 @@ export function CanvasAssignments({
                     }
                   />
                   <div className="min-w-0 flex-1 space-y-1">
-                    <h3 className="break-words text-13 font-medium">
+                    <h3 className="break-words text-sm font-medium">
                       <button
                         className="cursor-pointer text-left hover:underline"
                         onClick={() => useNavigationStore.getState().openTodo(item.id)}
@@ -266,21 +283,64 @@ export function CanvasAssignments({
                     <p className="text-xs text-ink-3">
                       {item.courseName} {item.courseTerm ? `· ${item.courseTerm}` : ''}
                     </p>
-                    <p className="text-xs text-ink-2">
-                      {fresh ? 'Canvas：' : '上次记录（待核对）：'}
-                      {item.status === 'resubmit' ? '需重新提交' : '未提交'} · 截止{' '}
-                      {dateLabel(item.dueAt)}
-                    </p>
+                    <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-ink-2">
+                      <span>
+                        {fresh ? 'Canvas ' : '上次记录（待核对）'}
+                        {item.status === 'resubmit' ? '需重新提交' : '未提交'}
+                      </span>
+                      {item.dueAt ? (
+                        <time
+                          dateTime={item.dueAt}
+                          className={
+                            remaining < 0
+                              ? 'font-medium text-[var(--cal-rose-text)]'
+                              : remaining <= 3 * 86400000
+                                ? 'font-medium text-bui-accent-ink'
+                                : undefined
+                          }
+                        >
+                          {remaining < 0
+                            ? '已逾期 · '
+                            : remaining <= 3 * 86400000
+                              ? '三天内截止 · '
+                              : '截止 '}
+                          {dateLabel(item.dueAt)}
+                        </time>
+                      ) : (
+                        <span>截止时间未公布</span>
+                      )}
+                    </div>
                     {item.assignmentRequirements?.lockedForUser && (
                       <p className="text-xs text-orange">
                         Canvas 当前未开放或已关闭；完成内容后需核对提交安排。
                       </p>
                     )}
                     {task && (
-                      <p className="text-xs text-ink-3">
-                        本地：
-                        {task.status === 'checked' ? '已复核（提交状态见上方）' : '已有作业进度'}
-                      </p>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-3">
+                        <span>
+                          {task.deliverables.length
+                            ? `本地成果 ${task.deliverables.length} 份`
+                            : '本地尚无登记成果'}{' '}
+                          · {task.status === 'checked' ? '已复核' : '待复核'}
+                        </span>
+                        {course &&
+                          task.deliverables.map((file) => (
+                            <button
+                              type="button"
+                              key={file.id}
+                              title={file.path}
+                              className="flex min-w-0 max-w-full items-center gap-1 text-bui-accent-ink hover:underline"
+                              onClick={() => {
+                                const navigation = useNavigationStore.getState();
+                                if (navigation.openProject(course.projectId))
+                                  navigation.openDocument(file.path, { keep: true });
+                              }}
+                            >
+                              <FileText aria-hidden size={13} className="shrink-0" />
+                              <span className="truncate">{file.path.split(/[\\/]/).at(-1)}</span>
+                            </button>
+                          ))}
+                      </div>
                     )}
                     {!course && (
                       <p className="text-xs text-orange">
@@ -313,10 +373,14 @@ export function CanvasAssignments({
                           size="sm"
                           variant="outline"
                           disabled={!fresh || busy}
-                          aria-label={`完成作业：${item.title}`}
+                          aria-label={`${task?.deliverables.length ? '更新答案' : '完成作业'}：${item.title}`}
                           onClick={() => start([item], 'assignment')}
                         >
-                          {busy ? '已加入处理队列' : '完成作业'}
+                          {busy
+                            ? '正在加入队列…'
+                            : task?.deliverables.length
+                              ? '更新答案'
+                              : '完成作业'}
                         </Button>
                         {task && (
                           <Button

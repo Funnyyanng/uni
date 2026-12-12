@@ -1,5 +1,5 @@
 // 项目会话导航：顶部功能入口，中部按项目分组的会话历史（前 3 条 + 「显示更多」）。
-// 会话数据与运行徽标由接入方注入（本组件不 import sessions/）；通用池会话不入项目树。
+// 置顶、项目和通用对话共享同一份会话列表。
 import { useEffect, useState } from 'react';
 import { Button } from '../components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../components/ui/tooltip';
@@ -104,6 +104,45 @@ export function ProjectSessionNav({
 }) {
   const entries = useWorkspaceStore((s) => s.workspace.entries);
   const visibleEntries = useVisibleNavEntries();
+  const general = sessionsByProject.general ?? [];
+  const recent = general.filter((session) => !session.pinned);
+  const [moreChats, setMoreChats] = useState(false);
+  const [closed, setClosed] = useState<string[]>([]);
+  const sectionTitle = (name: string) => {
+    const expanded = !closed.includes(name);
+    return (
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={() =>
+          setClosed(expanded ? [...closed, name] : closed.filter((item) => item !== name))
+        }
+        className={cn(
+          'flex h-7 min-w-0 items-center gap-1.5 rounded-control px-2 text-xs font-medium text-ink-3 hover:text-ink',
+          labelFade,
+          collapsed && 'opacity-0',
+        )}
+      >
+        <ChevronRight
+          aria-hidden
+          className={cn(
+            'size-3 transition-transform motion-reduce:transition-none',
+            expanded && 'rotate-90',
+          )}
+        />
+        {name}
+      </button>
+    );
+  };
+  const generalRow = (session: NavSessionSummary) => (
+    <SessionRow
+      key={session.id}
+      session={session}
+      active={session.id === activeSessionId}
+      onOpen={onOpenSession}
+      onDelete={onDeleteSession}
+    />
+  );
   const jobCount = useJobs(
     (state) =>
       state.jobs.filter((job) =>
@@ -408,9 +447,8 @@ export function ProjectSessionNav({
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      {/* 功能入口、置顶与「项目」标题行固定在顶部；滚动只发生在项目列表项。 */}
-      <nav aria-label="功能入口" className="grid shrink-0 gap-px">
+    <div className="flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto">
+      <nav aria-label="功能入口" className="grid shrink-0 gap-0.5">
         {visibleEntries
           .filter((item) => !item.campus)
           .map((item) => {
@@ -429,7 +467,7 @@ export function ProjectSessionNav({
                 <Icon className={navIcon(active)} strokeWidth={1.8} />
                 <span className={hidden}>{item.label}</span>
                 {item.id === 'jobs' && jobCount > 0 && (
-                  <span className="ml-auto rounded bg-inset px-1.5 text-xs tabular-nums">
+                  <span className="ml-auto rounded-md bg-bui-accent-tint px-1.5 text-xs font-medium text-bui-accent-ink tabular-nums">
                     {jobCount}
                   </span>
                 )}
@@ -438,14 +476,19 @@ export function ProjectSessionNav({
           })}
         {visibleEntries.some((item) => item.campus) && (
           <details
-            className="text-ink-3"
+            className="group/campus text-ink-3"
             open={
               visibleEntries.some((item) => item.campus && item.id === activeBusinessId) ||
               undefined
             }
           >
             <summary className={cn(navRow(false), 'cursor-pointer')}>
-              <ChevronRight className={navIcon(false)} />
+              <ChevronRight
+                className={cn(
+                  navIcon(false),
+                  'transition-transform group-open/campus:rotate-90 motion-reduce:transition-none',
+                )}
+              />
               <span className={hidden}>校园服务</span>
             </summary>
             {visibleEntries
@@ -456,7 +499,8 @@ export function ProjectSessionNav({
                   <button
                     type="button"
                     key={item.id}
-                    className={navRow(item.id === activeBusinessId)}
+                    aria-current={item.id === activeBusinessId ? 'page' : undefined}
+                    className={cn(navRow(item.id === activeBusinessId), 'w-full pl-7')}
                     onClick={() => item.id !== 'sources' && onNavigateBusiness?.(item.id)}
                   >
                     <Icon className={navIcon(item.id === activeBusinessId)} />
@@ -476,85 +520,114 @@ export function ProjectSessionNav({
           <span className={hidden}>聊天</span>
         </button>
       </nav>
-      {/* 置顶与「项目」标题行固定：钉住的内容常驻可见，滚动条也只覆盖项目列表项。 */}
-      {(projects.some((project) => preferences[project.id]?.pinned) ||
-        projects.some((project) =>
-          sessionsByProject[project.id]?.some((session) => session.pinned),
-        )) && (
-        <section aria-label="置顶" className="mt-5 grid shrink-0 gap-px">
-          <p className={cn(navSectionTitle, labelFade, collapsed && 'opacity-0')}>置顶</p>
-          {projects
-            .filter((project) => preferences[project.id]?.pinned)
-            .map((project) =>
-              sessionGroup(
-                project,
-                sessionsByProject[project.id] ?? [],
-                project.id === activeProjectId,
-              ),
+      <div className="mt-3 grid shrink-0 gap-2 border-t border-line pt-2">
+        {(general.some((session) => session.pinned) ||
+          projects.some((project) => preferences[project.id]?.pinned) ||
+          projects.some((project) =>
+            sessionsByProject[project.id]?.some((session) => session.pinned),
+          )) && (
+          <section aria-label="置顶" className="grid gap-px">
+            {sectionTitle('置顶')}
+            {!closed.includes('置顶') && (
+              <>
+                {general.filter((session) => session.pinned).map(generalRow)}
+                {projects
+                  .filter((project) => preferences[project.id]?.pinned)
+                  .map((project) =>
+                    sessionGroup(
+                      project,
+                      sessionsByProject[project.id] ?? [],
+                      project.id === activeProjectId,
+                    ),
+                  )}
+                {projects.flatMap((project) =>
+                  (sessionsByProject[project.id] ?? [])
+                    .filter((session) => session.pinned)
+                    .map((session) => (
+                      <SessionRow
+                        key={session.id}
+                        session={session}
+                        projectName={project.name}
+                        remoteId={project.remoteId}
+                        active={session.id === activeSessionId}
+                        onOpen={onOpenSession}
+                        onDelete={onDeleteSession}
+                      />
+                    )),
+                )}
+              </>
             )}
-          {projects.flatMap((project) =>
-            (sessionsByProject[project.id] ?? [])
-              .filter((session) => session.pinned)
-              .map((session) => (
-                <SessionRow
-                  key={session.id}
-                  session={session}
-                  projectName={project.name}
-                  remoteId={project.remoteId}
-                  active={session.id === activeSessionId}
-                  onOpen={onOpenSession}
-                  onDelete={onDeleteSession}
-                />
-              )),
+          </section>
+        )}
+        <section aria-label="项目">
+          <div className="flex items-center justify-between pr-1">
+            {sectionTitle('项目')}
+            <button
+              aria-label="新建项目"
+              className={rowIconButton}
+              onClick={onNewProject}
+              title="新建项目"
+              type="button"
+            >
+              <Plus strokeWidth={1.8} />
+            </button>
+          </div>
+          {!closed.includes('项目') && (
+            <div className="grid content-start gap-px">
+              {['', ...sectionNames].map((section) => (
+                <div key={section} className="min-w-0">
+                  {section &&
+                    projects.some(
+                      (project) =>
+                        !preferences[project.id]?.pinned &&
+                        preferences[project.id]?.section === section,
+                    ) && <p className={cn(navSectionTitle, 'pt-3 font-normal')}>{section}</p>}
+                  {projects
+                    .filter(
+                      (project) =>
+                        !preferences[project.id]?.pinned &&
+                        (preferences[project.id]?.section ?? '') === section,
+                    )
+                    .map((project) =>
+                      sessionGroup(
+                        project,
+                        sessionsByProject[project.id] ?? [],
+                        project.id === activeProjectId,
+                      ),
+                    )}
+                </div>
+              ))}
+            </div>
           )}
         </section>
-      )}
-      <div className="mt-5 flex shrink-0 items-center justify-between px-2 pb-1">
-        <span
-          className={cn(
-            'whitespace-nowrap text-xs font-medium text-ink-3',
-            labelFade,
-            collapsed && 'opacity-0',
+        <section aria-label="最近对话">
+          <div className="flex items-center justify-between pr-1">
+            {sectionTitle('最近对话')}
+            <button
+              type="button"
+              aria-label="新建通用对话"
+              title="新建对话"
+              className={rowIconButton}
+              onClick={() => onNewChat?.(null)}
+            >
+              <SquarePen strokeWidth={1.8} />
+            </button>
+          </div>
+          {!closed.includes('最近对话') && (
+            <>
+              {(moreChats ? recent : recent.slice(0, RECENT_SESSIONS)).map(generalRow)}
+              {!recent.length && <p className="px-7 py-1 text-xs text-ink-3">暂无对话</p>}
+              {recent.length > RECENT_SESSIONS && (
+                <button
+                  type="button"
+                  className="px-8 py-1 text-xs text-ink-3 hover:text-ink"
+                  onClick={() => setMoreChats(!moreChats)}
+                >
+                  {moreChats ? '收起对话' : '显示更多对话'}
+                </button>
+              )}
+            </>
           )}
-          id="project-session-nav-title"
-        >
-          项目
-        </span>
-        <button
-          aria-label="新建项目"
-          className={rowIconButton}
-          onClick={onNewProject}
-          title="新建项目"
-          type="button"
-        >
-          <Plus strokeWidth={1.8} />
-        </button>
-      </div>
-      <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
-        <section aria-labelledby="project-session-nav-title" className="grid content-start gap-px">
-          {['', ...sectionNames].map((section) => (
-            <div key={section} className="min-w-0">
-              {section &&
-                projects.some(
-                  (project) =>
-                    !preferences[project.id]?.pinned &&
-                    preferences[project.id]?.section === section,
-                ) && <p className={cn(navSectionTitle, 'pt-3 font-normal')}>{section}</p>}
-              {projects
-                .filter(
-                  (project) =>
-                    !preferences[project.id]?.pinned &&
-                    (preferences[project.id]?.section ?? '') === section,
-                )
-                .map((project) =>
-                  sessionGroup(
-                    project,
-                    sessionsByProject[project.id] ?? [],
-                    project.id === activeProjectId,
-                  ),
-                )}
-            </div>
-          ))}
         </section>
       </div>
       <EntryDialogs

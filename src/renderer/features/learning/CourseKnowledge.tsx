@@ -141,28 +141,28 @@ export function CourseKnowledge({
     </Button>
   );
   return (
-    <section className="space-y-4 rounded-card border border-line bg-surface p-4">
+    <section className="space-y-4 rounded-2xl border border-line bg-inset p-5">
       <div>
         <h2 className="flex items-center gap-2 text-sm font-semibold">
-          <BookOpen size={16} /> 问这门课
+          <BookOpen size={16} className="text-bui-accent-ink" /> {course.name}
         </h2>
         <p className="mt-1 text-xs text-ink-3">
-          从{course.name}的已下载资料检索正文，点击引用打开原文。
+          从已下载的课程资料中查找依据，点击引用可回到原文。
         </p>
       </div>
       <form
-        className="flex flex-wrap items-start gap-2"
+        className="flex flex-wrap items-center gap-2"
         onSubmit={(event) => {
           event.preventDefault();
           void ask();
         }}
       >
         <textarea
-          className="min-h-12 min-w-48 flex-1 rounded-control border border-line bg-field p-2 text-13"
+          className="min-h-20 w-full rounded-xl border border-line-strong bg-surface p-3 text-sm"
           aria-label="课程问题"
           value={question}
           maxLength={1000}
-          placeholder="例如：按公允价格回购，为什么每股价值不变？"
+          placeholder="输入问题，或输入关键词查找原文…"
           onChange={(event) => setQuestion(event.target.value)}
         />
         <Button type="submit" disabled={asking !== null || question.trim().length < 2}>
@@ -226,7 +226,10 @@ export function CourseKnowledge({
         </div>
       )}
       <details ref={details} className="space-y-3 border-t border-line pt-3">
-        <summary className="cursor-pointer text-sm font-medium">课程知识库</summary>
+        <summary className="cursor-pointer text-sm font-medium">
+          课程知识库{' '}
+          <span className="ml-2 text-xs font-normal text-ink-3">{concepts.length} 个知识点</span>
+        </summary>
         <div className="space-y-3 pt-2">
           <div className="flex flex-wrap items-center gap-2">
             <fieldset className="max-h-40 min-w-64 flex-1 space-y-1 overflow-auto rounded-control border border-line p-2">

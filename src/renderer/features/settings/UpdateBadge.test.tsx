@@ -61,7 +61,7 @@ it('有更新时给出绿色提示，点击跳到设置「通用」', async () =
   expect(badge()?.getAttribute('aria-label')).toBe('有可用的更新');
   expect(badge()?.className).toContain('text-green');
   await act(async () => badge()!.click());
-  expect(useNavigationStore.getState().view).toBe('settings');
+  expect(useNavigationStore.getState().view).toBe('home');
   expect(useNavigationStore.getState().settingsRequest).toEqual({ section: 'general' });
 });
 

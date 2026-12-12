@@ -3,12 +3,12 @@ import { cn } from '../lib/utils';
 
 export const navRow = (active: boolean) =>
   cn(
-    'flex h-8 min-w-0 items-center gap-2.5 rounded-control px-2 text-left text-13 transition-colors duration-150',
+    'flex h-8 min-w-0 items-center gap-2.5 rounded-control px-2.5 text-left text-13 transition-colors duration-150',
     active ? 'bg-hover-2 font-medium text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink',
   );
 
 export const navIcon = (active: boolean) =>
-  cn('size-4 shrink-0', active ? 'text-ink' : 'text-ink-3');
+  cn('size-4 shrink-0', active ? 'text-bui-accent-ink' : 'text-ink-3');
 
 export const navSubRow = (active: boolean) =>
   cn(
