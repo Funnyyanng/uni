@@ -367,31 +367,36 @@ async function syncCourse(id: number): Promise<CanvasState> {
       }
     }
   });
-  await branch('discussions', '通知与讨论', async () => {
-    const rows = await list(`courses/${id}/discussion_topics?per_page=50`);
-    if (!rows.length) return;
-    const rootId = group('discussions', '通知与讨论');
-    for (const d of rows) {
-      const sourceId = `discussion:${id}:${num(d.id)}`;
-      sources.set(sourceId, {
-        id: sourceId,
-        courseId: id,
-        title: str(d.title),
-        kind: 'discussion',
-        html: str(d.message),
-        url: str(d.html_url),
-        updatedAt: str(d.last_reply_at) || null,
-      });
-      items.push({
-        id: sourceId,
-        parentId: rootId,
-        courseId: id,
-        name: str(d.title),
-        kind: 'discussion',
-        sourceId,
-      });
-    }
-  });
+  for (const [key, label, suffix] of [
+    ['announcements', '课程公告', '&only_announcements=true'],
+    ['discussions', '课程讨论', ''],
+  ] as const) {
+    await branch(key, label, async () => {
+      const rows = await list(`courses/${id}/discussion_topics?per_page=50${suffix}`);
+      if (!rows.length) return;
+      const rootId = group(key, label);
+      for (const d of rows) {
+        const sourceId = `discussion:${id}:${num(d.id)}`;
+        sources.set(sourceId, {
+          id: sourceId,
+          courseId: id,
+          title: str(d.title),
+          kind: 'discussion',
+          html: str(d.message),
+          url: str(d.html_url),
+          updatedAt: str(d.last_reply_at) || null,
+        });
+        items.push({
+          id: sourceId,
+          parentId: rootId,
+          courseId: id,
+          name: str(d.title),
+          kind: 'discussion',
+          sourceId,
+        });
+      }
+    });
+  }
   await branch('modules', '课程模块', async () => {
     const modules = await list(`courses/${id}/modules?per_page=50`);
     if (!modules.length) return;
@@ -639,10 +644,11 @@ async function downloadFile(source: StoredSource): Promise<{ path: string; mime:
   let response = first;
   if (first.status >= 300 && first.status < 400) {
     const target = new URL(first.headers.get('location') || '', origin);
-    if (
-      target.protocol !== 'https:' ||
-      ![new URL(origin).hostname, 's3.jcloud.sjtu.edu.cn'].includes(target.hostname)
-    )
+    const allowedHost =
+      target.origin === origin ||
+      target.hostname === 's3.jcloud.sjtu.edu.cn' ||
+      target.hostname.endsWith('.s3.jcloud.sjtu.edu.cn');
+    if (target.protocol !== 'https:' || !allowedHost || target.username || target.password)
       throw new Error('Canvas 下载重定向无效');
     // Canvas 的同源跳转仍需身份；对象存储签名地址不能接收 Canvas 凭据。
     response = await fetch(target, {
@@ -697,6 +703,25 @@ export async function canvasFilePath(id: string): Promise<string> {
   const source = getSource(z.string().min(1).max(512).parse(id));
   if (source.kind !== 'file') throw new Error('资料不是文件');
   return (await cachedFile(source)).path;
+}
+
+/** 正文里的课程文件链接未必在已同步的目录树中（隐藏的文件页或文件夹）：按链接现取文件信息。 */
+export async function linkedCanvasFile(url: URL): Promise<StoredSource | null> {
+  const match =
+    url.origin === origin ? url.pathname.match(/^\/courses\/(\d+)\/files\/(\d+)(?:\/|$)/) : null;
+  if (!match) return null;
+  const fileId = Number(match[2]);
+  const metadata = row(await (await request(`files/${fileId}`)).json());
+  return {
+    id: `file:${fileId}`,
+    courseId: Number(match[1]),
+    title: str(metadata.display_name) || str(metadata.filename) || `文件 ${fileId}`,
+    kind: 'file',
+    fileId,
+    mime: str(metadata['content-type']),
+    size: num(metadata.size),
+    updatedAt: str(metadata.updated_at) || null,
+  };
 }
 
 /** 受限预览协议的解析入口：返回 Canvas 文件的缓存路径，只放行 PDF 与可识别的 OOXML。 */

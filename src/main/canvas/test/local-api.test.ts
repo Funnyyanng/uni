@@ -9,6 +9,7 @@ vi.mock('../../database', () => ({ getDatabase: vi.fn() }));
 import {
   getCanvasAttachment,
   syncCanvasAssignment,
+  syncCanvasCourse,
   getCanvasQuizzes,
   listTodoCanvasCourses,
   readCanvasPage,
@@ -237,6 +238,48 @@ it('精准更新一份原题和评分标准，保持课程全量同步时间与�
     expect(JSON.parse(course.items)).toContainEqual(
       expect.objectContaining({ sourceId: 'assignment:7', name: '当前题目' }),
     );
+  } finally {
+    db.close();
+  }
+});
+
+it('分开同步公告和讨论，公告暂时不可用时保留已缓存的内容并更新讨论', async () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec(`
+    CREATE TABLE canvas_courses (id INTEGER PRIMARY KEY,data TEXT,items TEXT);
+    CREATE TABLE canvas_sources (id TEXT PRIMARY KEY,course_id INTEGER,data TEXT);
+    CREATE TABLE workspace_settings (key TEXT PRIMARY KEY, value TEXT);
+  `);
+  db.prepare('INSERT INTO canvas_courses VALUES (?,?,?)').run(4, JSON.stringify({ id: 4 }), '[]');
+  vi.mocked(getDatabase).mockReturnValue({
+    prepare: (sql: string) => db.prepare(sql),
+    transaction: (work: () => void) => () => work(),
+  } as unknown as ReturnType<typeof getDatabase>);
+  let offline = false;
+  vi.stubGlobal('fetch', async (url: URL) => {
+    if (!url.pathname.endsWith('/discussion_topics')) return Response.json([]);
+    if (url.searchParams.get('only_announcements') === 'true') {
+      return offline
+        ? new Response(null, { status: 503 })
+        : Response.json([{ id: 10, title: '考试时间', message: '周五' }]);
+    }
+    return Response.json([{ id: 20, title: offline ? '讨论更新' : '讨论题' }]);
+  });
+  try {
+    const initial = await syncCanvasCourse(4);
+    expect(initial.courses[0]?.error).toBeNull();
+    expect(initial.items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: '考试时间', parentId: '4:announcements' }),
+        expect.objectContaining({ name: '讨论题', parentId: '4:discussions' }),
+      ]),
+    );
+    offline = true;
+    const retry = await syncCanvasCourse(4);
+    expect(retry.courses[0]?.error).toContain('课程公告：Canvas HTTP 503');
+    expect(
+      retry.items.filter((item) => item.kind === 'discussion').map((item) => item.name),
+    ).toEqual(['考试时间', '讨论更新']);
   } finally {
     db.close();
   }
