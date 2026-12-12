@@ -11,6 +11,7 @@ import { showToast } from '../../app/toasts';
 import { errorText } from '../../workspace/store';
 import type { TabId } from '../../../shared/layout';
 import { useNavigationStore } from '../../navigation/view';
+import { ImagePreview } from './ImagePreview';
 import { SourceFileViewer } from './SourceFileViewer';
 import { useContentLoader, type LoadedDocument } from './loader';
 import { OfficeExportBanner, OfficePromptCard } from './OfficePrompt';
@@ -230,6 +231,8 @@ export function PreviewTab({ tabId, groupId }: { tabId: TabId; groupId: string }
             <PdfReader
               key={`${content.previewUrl}:${page?.seq ?? 0}`}
               url={content.previewUrl}
+              title={content.title}
+              entryId={tabId.slice('preview:'.length)}
               scroll={page ? page.page - 1 : scroll}
               onScroll={onScroll}
             />
@@ -237,10 +240,8 @@ export function PreviewTab({ tabId, groupId }: { tabId: TabId; groupId: string }
         ) : (
           <p className="p-4 text-13 text-ink-3">正在准备预览…</p>
         ))}
-      {branch === 'image' && (
-        <div className="min-h-0 flex-1 overflow-auto p-4">
-          {blobUrl && <img src={blobUrl} alt={content.title} className="max-w-full" />}
-        </div>
+      {branch === 'image' && blobUrl && (
+        <ImagePreview key={tabId} src={blobUrl} title={content.title} />
       )}
       {(branch === 'docx' || branch === 'xlsx') &&
         (content.previewUrl ? (
@@ -268,6 +269,8 @@ export function PreviewTab({ tabId, groupId }: { tabId: TabId; groupId: string }
               <PdfReader
                 key={`${exported.previewUrl}:${page?.seq ?? 0}`}
                 url={exported.previewUrl}
+                title={content.title}
+                entryId={tabId.slice('preview:'.length)}
                 scroll={page ? page.page - 1 : scroll}
                 onScroll={onScroll}
               />

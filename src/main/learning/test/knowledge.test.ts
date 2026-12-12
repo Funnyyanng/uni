@@ -44,6 +44,7 @@ vi.mock('../../canvas/local-bindings', () => ({
 
 import {
   askCourse,
+  explainPassage,
   compileCourseKnowledge,
   listCourseConcepts,
   resolveCourseCitation,
@@ -78,6 +79,23 @@ beforeEach(async () => {
 afterEach(async () => {
   db.close();
   await rm(folder, { recursive: true, force: true });
+});
+
+it('explains only the selected passage without reading the course or creating a session', async () => {
+  const passage = { title: '公司金融学.pdf', pages: [3], text: '利息税盾' };
+  mocks.complete.mockResolvedValue('  利息抵税降低税负。 ');
+  expect(await explainPassage(passage)).toBe('利息抵税降低税负。');
+  expect(mocks.complete).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(mocks.complete.mock.calls[0]![2])).toEqual(passage);
+  expect(mocks.courses).not.toHaveBeenCalled();
+  expect(mocks.database).not.toHaveBeenCalled();
+  mocks.complete.mockClear();
+  await expect(explainPassage({ ...passage, text: '字'.repeat(4001) })).rejects.toThrow();
+  await expect(explainPassage({ ...passage, pages: [0] })).rejects.toThrow();
+  await expect(explainPassage({ ...passage, path: '/private/file.pdf' })).rejects.toThrow();
+  mocks.provider.mockReturnValue(null);
+  await expect(explainPassage(passage)).rejects.toThrow('启用模型');
+  expect(mocks.complete).not.toHaveBeenCalled();
 });
 
 it('takes PDF page numbers only from extractor metadata', () => {

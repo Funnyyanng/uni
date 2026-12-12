@@ -116,14 +116,24 @@ const canvas = {
 const workspace = {
   entries: [],
   directory: '',
-  views: {
-    sources: { tabs: [], active: null, expanded: ['term:2026 秋季', 'course:1'], scroll: {} },
-  },
 };
 let ranges = 0;
 let failRange = false;
 const routes = {
   'workspace:get-state': () => workspace,
+  'workspace:list-local': () => [],
+  'layout:get': () => null,
+  'layout:save': () => true,
+  'settings:get-keybindings': () => ({}),
+  'settings:get-experiments': () => ({}),
+  'todo:get-state': () => ({ items: [] }),
+  'life:get-state': () => ({ occurrences: [] }),
+  'timetable:query-schedule': () => ({ items: [], coverage: { warnings: [] } }),
+  'notifications:get-state': () => ({ items: [], counts: {}, unread: 0 }),
+  'session:list': () => [],
+  'remotes:list': () => [],
+  'jobs:get-state': () => ({ jobs: [] }),
+  'update:get-state': () => ({ status: 'idle' }),
   'canvas:get-state': () => canvas,
   'canvas:read': (_, id) => ({
     title: id,
@@ -174,7 +184,13 @@ app
     win.webContents.on('console-message', (event) => {
       if (event.level === 'warning' || event.level === 'error') errors.push(event.message);
     });
-    const evaluate = (code) => win.webContents.executeJavaScript(code, true);
+    const evaluate = (code) =>
+      win.webContents.executeJavaScript(code, true).catch(async (error) => {
+        throw new Error(
+          `Failed: ${code}\n${await win.webContents.executeJavaScript('document.body.innerText')}`,
+          { cause: error },
+        );
+      });
     const wait = async (code) => {
       for (let i = 0; i < 100; i++) {
         if (await evaluate(code)) return;
@@ -186,7 +202,7 @@ app
     };
     const click = (text) =>
       evaluate(
-        `[...document.querySelectorAll('button')].findLast(b => b.textContent.trim() === ${JSON.stringify(text)}).click()`,
+        `[...document.querySelectorAll('button,[role=tab]')].findLast(b => b.textContent.trim() === ${JSON.stringify(text)}).click()`,
       );
     await win.loadFile(join(root, 'out/renderer/index.html'), { query: { 'smoke-test': '1' } });
     await wait(
@@ -196,6 +212,11 @@ app
     await evaluate(
       `const style = document.createElement('style'); style.textContent = '* { transition: none !important; animation: none !important; }'; document.head.append(style);`,
     );
+    for (const label of ['2026 秋季', '计算机视觉']) {
+      const node = `document.querySelector('[role=treeitem][aria-label="${label}"]')`;
+      await wait(`Boolean(${node})`);
+      await evaluate(`if (${node}.getAttribute('aria-expanded') === 'false') ${node}.click()`);
+    }
     await wait('document.querySelector(\'[role=treeitem][aria-label="Lecture 1.pdf"]\')');
     assert.equal(await evaluate("document.body.innerText.includes('未标注学期')"), false);
     await click('归档');
@@ -210,7 +231,7 @@ app
       "document.querySelector('.textLayer').closest('.overflow-auto').scrollTop = 150000",
     );
     await wait(
-      "Number(document.querySelector('[aria-label=\"PDF 页码\"]').value) > 50 && document.querySelector('.textLayer')?.textContent",
+      "Number(document.querySelector('[aria-label=\"PDF 页码\"]')?.value) > 50 && document.querySelector('.textLayer')?.textContent",
     );
     const page = await evaluate('document.querySelector(\'[aria-label="PDF 页码"]\').value');
     const count = await evaluate("document.querySelectorAll('canvas').length");
@@ -221,7 +242,7 @@ app
     );
     await click('Lecture 1.pdf');
     await wait(
-      `document.querySelector('[aria-label="PDF 页码"]').value === ${JSON.stringify(page)} && document.querySelector('.textLayer')?.textContent`,
+      `document.querySelector('[aria-label="PDF 页码"]')?.value === ${JSON.stringify(page)} && document.querySelector('.textLayer')?.textContent`,
     );
     // Exercise cancellation while old requests and Worker setup are pending.
     for (let i = 0; i < 20; i++) {
@@ -230,7 +251,7 @@ app
     }
     await open(1);
     await wait(
-      `document.querySelector('.textLayer')?.textContent && document.querySelector('[aria-label="PDF 页码"]').value === ${JSON.stringify(page)}`,
+      `document.querySelector('.textLayer')?.textContent && document.querySelector('[aria-label="PDF 页码"]')?.value === ${JSON.stringify(page)}`,
     );
     assert.equal(await evaluate("document.body.innerText.includes('PDF 打开失败')"), false);
     assert.equal(
@@ -272,6 +293,8 @@ app
       "document.querySelector('.textLayer').closest('.overflow-auto').scrollTop = window.pdfScrollBefore",
     );
     // Native trackpad pinch is represented by ctrl+wheel in Chromium.
+    const zoom = 'parseInt(document.querySelector(\'[aria-label="重置缩放到 100%"]\').textContent)';
+    const beforeZoom = await evaluate(zoom);
     const anchor = await evaluate(`(() => {
       const h = document.querySelector('.textLayer').closest('.overflow-auto');
       const box = h.getBoundingClientRect();
@@ -284,7 +307,7 @@ app
       return { ...position, prevented: e.defaultPrevented };
     })()`);
     assert.equal(anchor.prevented, true);
-    await wait("parseInt(document.querySelector('[title=适合宽度]').textContent) > 100");
+    await wait(`${zoom} > ${beforeZoom}`);
     await wait('!window.pdfStableCanvas.isConnected');
     assert.equal(
       await evaluate('window.pdfBlankFrames'),
@@ -329,7 +352,7 @@ app
       ),
     );
     await wait(
-      `document.querySelector('[aria-label="PDF 页码"]').value === ${JSON.stringify(page)}`,
+      `document.querySelector('[aria-label="PDF 页码"]')?.value === ${JSON.stringify(page)}`,
     );
     await wait(
       `document.querySelector('[data-page-number="${page}"]:not(.loading) .textLayer')?.textContent`,
@@ -344,7 +367,10 @@ app
       });
       await new Promise((r) => setTimeout(r, 400));
       assert.ok(await evaluate('document.documentElement.scrollWidth <= innerWidth'));
-      assert.equal(await evaluate(`document.querySelector('[aria-label="PDF 页码"]').value`), page);
+      assert.equal(
+        await evaluate(`document.querySelector('[aria-label="PDF 页码"]')?.value`),
+        page,
+      );
       await wait(
         `document.querySelector('[data-page-number="${page}"]:not(.loading) .textLayer')?.textContent`,
       );

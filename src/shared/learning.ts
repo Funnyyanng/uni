@@ -225,6 +225,7 @@ export interface LearningState {
 }
 
 export interface LearningApi {
+  explainPassage(input: { title: string; pages: number[]; text: string }): Promise<string>;
   askCourse(input: {
     courseId: number;
     question: string;

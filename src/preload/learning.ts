@@ -10,6 +10,8 @@ import type {
 import { invoke, on } from './lib';
 
 export const learning = {
+  explainPassage: (input: Parameters<LearningApi['explainPassage']>[0]) =>
+    invoke('learning:explain-passage', input),
   askCourse: (input: Parameters<LearningApi['askCourse']>[0]) =>
     invoke('learning:ask-course', input),
   resolveCitation: (input: Parameters<LearningApi['resolveCitation']>[0]) =>

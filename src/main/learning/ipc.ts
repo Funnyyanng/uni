@@ -20,7 +20,7 @@ import {
   restoreLearningNote,
 } from './note-revisions';
 
-import { askCourse, resolveCourseCitation, listCourseConcepts } from './knowledge';
+import { askCourse, explainPassage, resolveCourseCitation, listCourseConcepts } from './knowledge';
 import { openCloudDrive } from '../cloud-drive';
 
 export function registerLearningIpc() {
@@ -35,6 +35,7 @@ export function registerLearningIpc() {
       return fn(input);
     });
   handle('ask-course', askCourse);
+  handle('explain-passage', explainPassage);
   handle('resolve-citation', resolveCourseCitation);
   handle('list-concepts', listCourseConcepts);
   handle('open-cloud-drive', openCloudDrive);
