@@ -205,3 +205,24 @@ it('never prompts during periodic authentication failures', async () => {
   expect(test.settings.get('pan-last-result')).toContain('登录已失效');
   stopPanSync();
 });
+it('only initializes the selected project, retaining its verification on restart without enabling the periodic schedule', async () => {
+  const { pan } = await import('../../preload/pan');
+  test.sync.mockImplementation(async (_client, _action, _id, _signal, result) => {
+    result.registration = 'created';
+  });
+  expect(await pan.initializeAutoPull(id)).toMatchObject({
+    direction: 'initialize',
+    registration: 'created',
+    uploaded: 0,
+    downloaded: 0,
+    projectId: id,
+  });
+  expect(test.sync.mock.calls[0]!.slice(1, 3)).toEqual(['initialize', id]);
+  expect(test.dialog).not.toHaveBeenCalled();
+  expect(test.settings.has('pan-periodic-pull')).toBe(false);
+  vi.resetModules();
+  const app = await import('./index');
+  app.registerPanIpc();
+  app.startPanAutoPull(sender);
+  expect((await pan.getState()).result?.registration).toBe('created');
+});

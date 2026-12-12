@@ -23,7 +23,8 @@ const resultSchema = z.object({
   periodic: z.boolean().optional(),
   finishedAt: z.iso.datetime(),
   issues: z.array(z.string()),
-  direction: z.enum(['pull', 'upload']).optional(),
+  direction: z.enum(['pull', 'upload', 'initialize']).optional(),
+  registration: z.enum(['created', 'existing']).optional(),
   projectId: z.uuid().optional(),
 });
 function savedResult(): PanResult | null {
@@ -56,7 +57,7 @@ function publish(projects?: PanProject[], paths?: string[]) {
 
 async function run(
   sender: WebContents,
-  direction: 'pull' | 'upload',
+  direction: NonNullable<PanResult['direction']>,
   id?: string,
   automatic = false,
   periodic = false,
@@ -174,6 +175,7 @@ export function registerPanIpc() {
     });
   };
   handle('get-state', () => currentState());
+  handle('initialize-auto-pull', (sender, id) => run(sender, 'initialize', z.uuid().parse(id)));
   handle('upload', (sender, id) => run(sender, 'upload', z.uuid().parse(id)));
   handle('pull', (sender, id) => run(sender, 'pull', z.uuid().optional().parse(id)));
   handle('set-auto-pull', (_, input) => {

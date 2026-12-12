@@ -439,3 +439,95 @@ it('never follows a linked folder to read or replace data outside the project', 
   expect(pull.issues[0]).toContain('符号链接');
   expect(await readFile(join(secret, 'private.md'), 'utf8')).toBe('private');
 });
+const registrationRoot = 'Dela/projects/' + directory;
+const markerPath = registrationRoot + '/project.json';
+function setupProject() {
+  const project = { id: randomUUID(), name: directory, path: local };
+  workspace.projects.push(project);
+  return project.id;
+}
+it('registers an empty project without uploading local documents, round-trips the marker, then pulls real files', async () => {
+  const id = setupProject();
+  await localFile('private.pdf', 'not for upload', 100);
+  if (process.platform !== 'win32') await localFile('question?.txt', 'not for upload', 100);
+  const download = vi.spyOn(client, 'download');
+  const upload = vi.spyOn(client, 'upload');
+  const initialized = result();
+  await synchronize(client, 'initialize', id, signal(), initialized, () => {});
+  expect(initialized).toMatchObject({
+    registration: 'created',
+    uploaded: 0,
+    downloaded: 0,
+    issues: [],
+  });
+  expect([...cloud.keys()]).toEqual([markerPath]);
+  expect(JSON.parse(cloud.get(markerPath)!.toString())).toEqual({
+    format: 'dela-project',
+    version: 2,
+    uploadedAt: expect.any(String),
+  });
+  expect(upload).toHaveBeenCalledWith(
+    markerPath,
+    expect.any(Buffer),
+    digest(cloud.get(markerPath)!),
+    false,
+  );
+  expect(download).toHaveBeenCalledWith(markerPath, expect.any(String));
+  await expect(lstat(download.mock.calls[0]![1])).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(syncProjects()[0]).toMatchObject({ autoPull: true, lastSyncedAt: expect.any(String) });
+  remoteFile('new.pdf', 'incoming', 200);
+  const pulled = result();
+  await synchronize(client, 'pull', id, signal(), pulled, () => {});
+  expect(pulled).toMatchObject({ downloaded: 1, issues: [] });
+  expect(await readFile(join(local, 'new.pdf'), 'utf8')).toBe('incoming');
+  expect(upload).toHaveBeenCalledOnce();
+});
+it('reuses a registered project without replacing its marker or clobbering local edits', async () => {
+  const id = setupProject();
+  await localFile('note.txt', 'my notes', 100);
+  const bytes = Buffer.from(
+    JSON.stringify({ format: 'dela-project', version: 2, uploadedAt: new Date().toISOString() }),
+  );
+  cloud.set(markerPath, bytes);
+  remoteFile('note.txt', 'their notes', 200);
+  const upload = vi.spyOn(client, 'upload');
+  const initialized = result();
+  await synchronize(client, 'initialize', id, signal(), initialized, () => {});
+  expect(initialized.registration).toBe('existing');
+  expect(initialized.issues[0]).toContain('版本冲突');
+  expect(syncProjects()[0]?.autoPull).toBe(false);
+  expect(cloud.get(markerPath)).toEqual(bytes);
+  expect(await readFile(join(local, 'note.txt'), 'utf8')).toBe('my notes');
+  await rm(join(local, 'note.txt'));
+  await synchronize(client, 'initialize', id, signal(), result(), () => {});
+  expect(await readFile(join(local, 'note.txt'), 'utf8')).toBe('their notes');
+  expect(upload).not.toHaveBeenCalled();
+  expect(syncProjects()[0]?.autoPull).toBe(true);
+});
+it('rejects nonempty unregistered folders and can retry an interrupted empty registration', async () => {
+  const id = setupProject();
+  directories.add(registrationRoot);
+  directories.add(registrationRoot + '/files');
+  remoteFile('file.md', 'untouched', 100);
+  const start = () => synchronize(client, 'initialize', id, signal(), result(), () => {});
+  await expect(start()).rejects.toThrow('未登记');
+  expect(cloud.get(remotePath('file.md'))?.toString()).toBe('untouched');
+  expect(cloud.has(markerPath)).toBe(false);
+  expect(syncProjects()[0]?.autoPull).toBe(false);
+  cloud.delete(remotePath('file.md'));
+  await start();
+  expect(syncProjects()[0]?.autoPull).toBe(true);
+});
+it('requires a successful marker hash check before enabling automatic pulls', async () => {
+  const id = setupProject();
+  const download = vi.spyOn(client, 'download').mockImplementationOnce(async (path, target) => {
+    await writeFile(target, Buffer.from('truncated'));
+    return digest(cloud.get(path)!);
+  });
+  const start = () => synchronize(client, 'initialize', id, signal(), result(), () => {});
+  await expect(start()).rejects.toThrow('哈希校验');
+  await expect(lstat(download.mock.calls[0]![1])).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(syncProjects()[0]).toMatchObject({ autoPull: false, lastSyncedAt: null });
+  await start();
+  expect(syncProjects()[0]?.autoPull).toBe(true);
+});

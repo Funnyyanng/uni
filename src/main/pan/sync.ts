@@ -1,5 +1,16 @@
 import { createReadStream } from 'node:fs';
-import { lstat, mkdir, readdir, realpath, rename, rm, utimes } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  rename,
+  rm,
+  utimes,
+} from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { z } from 'zod';
@@ -197,7 +208,7 @@ async function validateRoot(root: string) {
     }
   }
 }
-async function scanLocal(root: string, signal: AbortSignal, result: PanResult) {
+async function scanLocal(root: string, signal: AbortSignal, result: PanResult, uploading: boolean) {
   const files = new Map<string, string>();
   const names = new Set<string>();
   const walk = async (path: string) => {
@@ -209,7 +220,7 @@ async function scanLocal(root: string, signal: AbortSignal, result: PanResult) {
         continue;
       }
       if (!validPath(key)) {
-        result.issues.push(`${key}：文件名不适合跨设备同步`);
+        if (uploading) result.issues.push(`${key}：文件名不适合跨设备同步`);
         result.skipped++;
         continue;
       }
@@ -287,8 +298,9 @@ export async function syncProjectFiles(
   await validateRoot(root);
   const remoteRoot = `${cloudRoot}/${cloudDirectory}/files`;
   progress(`扫描 ${basename(root)}`);
-  const local = await scanLocal(root, signal, result);
   const remote = await scanRemote(client, remoteRoot, result);
+  if (direction === 'pull' && remote.size === 0) return;
+  const local = await scanLocal(root, signal, result, direction === 'upload');
   const prepared = new Set<string>();
   for (const key of direction === 'upload' ? local.keys() : remote.keys()) {
     signal.throwIfAborted();
@@ -410,11 +422,71 @@ export async function syncProjectFiles(
   }
 }
 
+async function initializeMarker(
+  client: Pan,
+  root: string,
+  signal: AbortSignal,
+  result: PanResult,
+  progress: (message: string) => void,
+) {
+  const path = root + '/project.json';
+  const existing = await client.info(path);
+  let expected: string | undefined;
+  if (!existing) {
+    progress('创建空云端项目');
+    const previous = await client.info(root);
+    if (previous) {
+      if (previous.type !== 'dir') throw new Error('云盘中存在同名文件，请先改名');
+      const entries = await client.list(root);
+      if (
+        entries.some((entry) => entry.name !== 'files' || entry.type !== 'dir') ||
+        (entries.length > 0 && (await client.list(root + '/files')).length > 0)
+      )
+        throw new Error('云盘同名目录已有内容但未登记，已保留原件。请先检查云端目录。');
+    }
+    for (const dir of ['Dela', cloudRoot, root, root + '/files']) {
+      signal.throwIfAborted();
+      if (!(await client.info(dir))) await client.mkdir(dir);
+    }
+    const bytes = Buffer.from(
+      JSON.stringify({ format: 'dela-project', version: 2, uploadedAt: new Date().toISOString() }),
+    );
+    expected = createHash('sha256').update(bytes).digest('hex');
+    signal.throwIfAborted();
+    await client.upload(path, bytes, expected, false);
+  } else if (existing.type !== 'file') throw new Error('云端项目登记文件无效，请检查 project.json');
+  signal.throwIfAborted();
+  progress('下载并核对云端登记文件');
+  const scratch = await mkdtemp(join(tmpdir(), 'uni-pan-'));
+  try {
+    const file = join(scratch, 'project.json');
+    const digest = await client.download(path, file);
+    signal.throwIfAborted();
+    if ((await lstat(file)).size > 64 * 1024)
+      throw new Error('云端项目登记文件过大，未开启自动拉取');
+    const bytes = await readFile(file);
+    if (
+      (expected && digest !== expected) ||
+      createHash('sha256').update(bytes).digest('hex') !== digest
+    )
+      throw new Error('云端登记文件哈希校验未通过，请重试');
+    let marker: z.infer<typeof markerSchema>;
+    try {
+      marker = markerSchema.parse(JSON.parse(bytes.toString('utf8')));
+    } catch {
+      throw new Error('云端项目登记文件无效，已保留原件，请检查 project.json');
+    }
+    result.registration = existing ? 'existing' : 'created';
+    return marker;
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+}
 async function syncOne(
   client: Pan,
   project: LocalProject,
   cloudName: string,
-  direction: 'upload' | 'pull',
+  action: NonNullable<PanResult['direction']>,
   signal: AbortSignal,
   result: PanResult,
   progress: (message: string) => void,
@@ -422,15 +494,21 @@ async function syncOne(
   const { binding, files } = readSnapshot(project, client.spaceKey);
   const root = `${cloudRoot}/${cloudName}`;
   const markerPath = `${root}/project.json`;
-  const marker = (await client.info(markerPath))
-    ? markerSchema.parse(await client.readJson(markerPath))
-    : null;
+  const direction = action === 'initialize' ? 'pull' : action;
+  if (action === 'initialize') await validateRoot(project.path);
+  const marker =
+    action === 'initialize'
+      ? await initializeMarker(client, root, signal, result, progress)
+      : (await client.info(markerPath))
+        ? markerSchema.parse(await client.readJson(markerPath))
+        : null;
   if (direction === 'upload') {
     if (marker && binding?.version !== marker.uploadedAt)
       throw new Error('云端项目有尚未拉取的上传记录，请先拉取到本地，再上传');
     await validateRoot(project.path);
     for (const path of ['Dela', cloudRoot, root, root + '/files']) await client.mkdir(path);
-  } else if (!marker) throw new Error('云盘中没有同名的已登记项目，请先上传');
+  } else if (!marker)
+    throw new Error('云盘中没有同名的已登记项目，可选择「仅开启自动拉取」创建空云端项目');
   const issuesBefore = result.issues.length;
   const uploadedBefore = result.uploaded;
   await syncProjectFiles(
@@ -481,7 +559,7 @@ async function syncOne(
     space: client.spaceKey,
     version: complete ? version : (binding?.version ?? ''),
     lastSyncedAt: complete ? new Date().toISOString() : (binding?.lastSyncedAt ?? ''),
-    autoPull: binding?.autoPull ?? false,
+    autoPull: (action === 'initialize' && complete) || (binding?.autoPull ?? false),
   };
   getDatabase().transaction(() => {
     writeSetting(bindingKey(project.id), JSON.stringify(updated));
@@ -491,7 +569,7 @@ async function syncOne(
 
 export async function synchronize(
   client: Pan,
-  direction: 'upload' | 'pull',
+  direction: NonNullable<PanResult['direction']>,
   projectId: string | undefined,
   signal: AbortSignal,
   result: PanResult,
@@ -505,16 +583,16 @@ export async function synchronize(
     if (project.name.includes('/') || !validPath(project.name) || excluded(project.name))
       throw new Error('项目名称不适合跨设备同步');
     if (
-      direction === 'upload' &&
+      direction !== 'pull' &&
       projects.some(
         (other) => other.id !== project.id && nameKey(other.name) === nameKey(project.name),
       )
     )
-      throw new Error('本机有多个同名项目，请先改名再上传');
+      throw new Error('本机有多个同名项目，请先改名再同步');
     await syncOne(client, project, project.name, direction, signal, result, progress);
     return;
   }
-  if (direction === 'upload') throw new Error('请选择要上传的项目');
+  if (direction !== 'pull') throw new Error('请选择要同步的项目');
   if (!(await client.info(cloudRoot))) throw new Error('云盘中没有已登记项目，请先上传');
   const dirs = (await client.list(cloudRoot)).filter(
     (item) =>

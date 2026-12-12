@@ -8,7 +8,8 @@ export interface PanResult {
   automatic: boolean;
   periodic?: boolean;
   finishedAt: string;
-  direction?: 'pull' | 'upload';
+  direction?: 'pull' | 'upload' | 'initialize';
+  registration?: 'created' | 'existing';
   projectId?: string;
 }
 export interface PanProject {
@@ -27,6 +28,7 @@ export interface PanState {
 }
 export interface PanApi {
   getState(): Promise<PanState>;
+  initializeAutoPull(id: string): Promise<PanResult>;
   upload(id: string): Promise<PanResult>;
   pull(id?: string): Promise<PanResult>;
   setAutoPull(id: string, enabled: boolean): Promise<PanState>;

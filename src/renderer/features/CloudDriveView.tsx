@@ -91,9 +91,11 @@ export function CloudDriveView() {
     (retryProject || (!result.projectId && result.direction === 'pull'))
       ? () =>
           perform(() =>
-            result.direction === 'upload'
-              ? api.upload(result.projectId!)
-              : api.pull(result.projectId),
+            result.direction === 'initialize'
+              ? api.initializeAutoPull(result.projectId!)
+              : result.direction === 'upload'
+                ? api.upload(result.projectId!)
+                : api.pull(result.projectId),
           )
       : undefined;
   return (
@@ -158,7 +160,14 @@ export function CloudDriveView() {
                       : 'font-medium'
                   }
                 >
-                  {result.periodic ? '定时拉取' : result.automatic ? '启动自动拉取' : '上次同步'} ·{' '}
+                  {result.direction === 'initialize'
+                    ? '设置自动拉取'
+                    : result.periodic
+                      ? '定时拉取'
+                      : result.automatic
+                        ? '启动自动拉取'
+                        : '上次同步'}{' '}
+                  ·{' '}
                   {result.cancelled
                     ? '已停止'
                     : result.issues.length
@@ -175,6 +184,15 @@ export function CloudDriveView() {
                 上传 {result.uploaded} 份 · 拉取 {result.downloaded} 份 · 跳过 {result.skipped} 项
                 {result.imported > 0 && ` · 新增 ${result.imported} 个项目`}
               </p>
+              {result.direction === 'initialize' && result.registration && (
+                <p className="mt-2 text-13 leading-relaxed text-ink-2">
+                  {result.registration === 'created'
+                    ? '已创建空云端项目，登记文件上传、下载和哈希校验均已通过。'
+                    : '已连接已有项目并核对登记文件。'}
+                  未上传本机项目文件。
+                  {!result.cancelled && !result.issues.length ? '已开启启动时自动拉取。' : ''}
+                </p>
+              )}
               {retry && (
                 <Button
                   variant="outline"
@@ -184,7 +202,12 @@ export function CloudDriveView() {
                   onClick={() => void retry()}
                 >
                   <RefreshCw />
-                  重试{result.direction === 'upload' ? '上传' : '拉取'}
+                  重试
+                  {result.direction === 'initialize'
+                    ? '设置自动拉取'
+                    : result.direction === 'upload'
+                      ? '上传'
+                      : '拉取'}
                   {retryProject ? ' · ' + retryProject.name : '全部项目'}
                 </Button>
               )}
@@ -230,9 +253,10 @@ export function CloudDriveView() {
           </div>
           <div className="my-4 space-y-3 rounded-xl bg-inset px-4 py-3 text-13 leading-relaxed text-ink-2">
             <p>
-              首次手动同步成功后，可开启项目的自动拉取。Uni
-              启动时会拉取这些项目，上传始终需确认。两端都修改时保留原件。不会同步删除，单侧缺失的文件可在下次传输时补回。
+              「仅开启自动拉取」会连接同名项目并拉取云端文件。若云端没有这个项目，Uni
+              会创建空目录和登记文件，不上传本机项目文件。核验成功后，每次启动都会自动拉取。
             </p>
+            <p>上传本机文件需另行确认。两端都有修改时保留原件，同步不会删除文件。</p>
             {state && api && (
               <div className="flex items-center justify-between gap-4 border-t border-line pt-3">
                 <div>
@@ -286,20 +310,28 @@ export function CloudDriveView() {
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
-                      <div
-                        className="mr-2 flex items-center gap-2 text-13 text-ink-2"
-                        title={!project.lastSyncedAt ? '请先手动上传或拉取一次' : undefined}
-                      >
-                        自动拉取
-                        <Switch
-                          checked={project.autoPull}
-                          label={`自动拉取 ${project.name}`}
-                          disabled={busy || !project.lastSyncedAt}
-                          onChange={(enabled) =>
-                            void perform(() => api.setAutoPull(project.id, enabled))
-                          }
-                        />
-                      </div>
+                      {!project.lastSyncedAt ? (
+                        <Button
+                          size="sm"
+                          disabled={busy}
+                          aria-label={`仅开启自动拉取 ${project.name}`}
+                          onClick={() => void perform(() => api.initializeAutoPull(project.id))}
+                        >
+                          仅开启自动拉取
+                        </Button>
+                      ) : (
+                        <div className="mr-2 flex items-center gap-2 text-13 text-ink-2">
+                          自动拉取
+                          <Switch
+                            checked={project.autoPull}
+                            label={`自动拉取 ${project.name}`}
+                            disabled={busy}
+                            onChange={(enabled) =>
+                              void perform(() => api.setAutoPull(project.id, enabled))
+                            }
+                          />
+                        </div>
+                      )}
                       <Button
                         size="sm"
                         variant="outline"

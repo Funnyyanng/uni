@@ -32,6 +32,7 @@ it('scopes manual transfers, requires an initial sync before automatic pull and 
       return off;
     },
     upload: vi.fn(),
+    initializeAutoPull: vi.fn(),
     pull: vi.fn(),
     cancel: vi.fn().mockResolvedValue(undefined),
     setAutoPull: vi.fn(),
@@ -44,7 +45,46 @@ it('scopes manual transfers, requires an initial sync before automatic pull and 
   const button = (selector: string) => container.querySelector<HTMLButtonElement>(selector)!;
   try {
     await act(async () => root.render(<CloudDriveView />));
-    expect(button('[aria-label="自动拉取 研究"]').disabled).toBe(true);
+    expect(container.textContent).toContain('不上传本机项目文件');
+    await act(async () => button('[aria-label="仅开启自动拉取 研究"]').click());
+    expect(pan.initializeAutoPull).toHaveBeenCalledWith(project.id);
+    expect(pan.upload).not.toHaveBeenCalled();
+    expect(pan.setPeriodicPull).not.toHaveBeenCalled();
+    const initialized: PanState = {
+      ...snapshot,
+      projects: [{ ...project, autoPull: true, lastSyncedAt: new Date().toISOString() }],
+      result: {
+        direction: 'initialize',
+        registration: 'created',
+        projectId: project.id,
+        cancelled: false,
+        automatic: false,
+        uploaded: 0,
+        downloaded: 0,
+        issues: [],
+        skipped: 0,
+        imported: 0,
+        finishedAt: new Date().toISOString(),
+      },
+    };
+    await act(async () => send(initialized));
+    expect(container.textContent).toContain('登记文件上传、下载和哈希校验均已通过');
+    expect(container.querySelector('[aria-label="仅开启自动拉取 研究"]')).toBeNull();
+    expect(button('[aria-label="自动拉取 研究"]').getAttribute('aria-checked')).toBe('true');
+    await act(async () =>
+      send({
+        ...initialized,
+        result: { ...initialized.result!, registration: 'existing', issues: ['冲突'] },
+      }),
+    );
+    expect(container.textContent).toContain('已连接已有项目');
+    await act(async () =>
+      Array.from(container.querySelectorAll('button'))
+        .find((b) => b.textContent?.includes('重试设置自动拉取'))!
+        .click(),
+    );
+    expect(pan.initializeAutoPull).toHaveBeenCalledTimes(2);
+    expect(pan.pull).not.toHaveBeenCalled();
     await act(async () => button('[aria-label="上传 研究"]').click());
     expect(pan.upload).toHaveBeenCalledWith(project.id);
     await act(async () => button('[aria-label="拉取 研究"]').click());
