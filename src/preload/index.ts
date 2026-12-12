@@ -11,6 +11,7 @@ import { llm } from './llm';
 import { capabilityApi as capability } from './capabilities';
 import { layout } from './layout';
 import { learning } from './learning';
+import { pan } from './pan';
 import { jobs } from './jobs';
 import { life } from './life';
 import { projects } from './projects';
@@ -56,6 +57,7 @@ contextBridge.exposeInMainWorld('dela', {
   session,
   layout,
   learning,
+  pan,
   jobs,
   life,
   projects,

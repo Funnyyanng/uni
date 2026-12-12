@@ -11,6 +11,7 @@ import {
 } from 'electron';
 import { registerTodoIpc, refreshTodos } from './todo';
 import { registerLearningIpc } from './learning/ipc';
+import { registerPanIpc, startPanAutoPull, stopPanSync } from './pan';
 import { initializeJobs, registerJobsIpc, shutdownJobs, cancelJobsShutdown } from './jobs';
 import { registerLifeIpc, dueLifeReminders, markLifeReminderNotified } from './life';
 import { registerProjectsIpc } from './projects/ipc';
@@ -225,6 +226,7 @@ app
     registerNotificationsIpc();
     registerTodoIpc();
     registerLearningIpc();
+    registerPanIpc();
     registerJobsIpc();
     registerLifeIpc();
     registerProjectsIpc();
@@ -464,7 +466,10 @@ async function createWindow(): Promise<void> {
   // 恢复持久化的页面缩放；在页面加载后设置，避免导航重置缩放级别。
   window.webContents.setZoomFactor(savedZoom());
 
-  if (!smokeTest) createTray(window);
+  if (!smokeTest) {
+    createTray(window);
+    startPanAutoPull(window.webContents);
+  }
 
   if (smokeTest && !terminalSmokeTest) {
     for (const name of ['white', 'black']) {
@@ -580,6 +585,7 @@ app.on('before-quit', (event) => {
   }
 });
 app.on('will-quit', () => {
+  stopPanSync();
   closeDomainBridge();
   tray?.destroy();
   clearInterval(todoTimer);

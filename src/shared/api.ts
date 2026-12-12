@@ -71,6 +71,7 @@ export interface DelaApi {
   readonly remotes: RemoteApi;
   readonly layout: LayoutApi;
   readonly learning: LearningApi;
+  readonly pan: import('./pan').PanApi;
   readonly jobs: JobsApi;
   readonly life: LifeApi;
   readonly projects: ProjectsApi;
