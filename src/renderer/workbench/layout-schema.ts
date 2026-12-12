@@ -137,10 +137,26 @@ export function createDefaultLayout(): WorkbenchLayout {
   return { root, focus: 'primary', maximized: null };
 }
 
-/** 载入布局或拖走最后一个标签后，只保留有内容的组；根空组仍可接收打开内容。 */
+export function withGroupFocus(
+  root: LayoutNode,
+  focus: string,
+  history: string[],
+  maximized: string | null,
+): WorkbenchLayout {
+  const ids = new Set(walkGroups(root).map((group) => group.id));
+  ids.delete(focus);
+  const recentGroups = [...new Set(history)].filter((id) => ids.has(id));
+  return {
+    root,
+    focus,
+    maximized: maximized === focus ? maximized : null,
+    recentGroups: recentGroups.length ? recentGroups : undefined,
+  };
+}
+
 export function collapseEmptyGroups(layout: WorkbenchLayout): WorkbenchLayout {
   const prune = (node: LayoutNode): LayoutNode | null => {
-    if (node.type === 'group') return node.tabs.length ? node : null;
+    if (node.type === 'group') return node.tabs.length || node.locked ? node : null;
     const children = node.children
       .map(prune)
       .filter((child): child is LayoutNode => child !== null);
@@ -150,9 +166,6 @@ export function collapseEmptyGroups(layout: WorkbenchLayout): WorkbenchLayout {
   };
   const root = prune(layout.root) ?? walkGroups(layout.root)[0] ?? createDefaultLayout().root;
   const groups = walkGroups(root);
-  return {
-    root,
-    focus: groups.some((group) => group.id === layout.focus) ? layout.focus : groups[0]!.id,
-    maximized: groups.some((group) => group.id === layout.maximized) ? layout.maximized : null,
-  };
+  const focus = groups.some((group) => group.id === layout.focus) ? layout.focus : groups[0]!.id;
+  return withGroupFocus(root, focus, layout.recentGroups ?? [], layout.maximized);
 }

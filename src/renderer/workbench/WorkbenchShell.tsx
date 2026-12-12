@@ -103,7 +103,7 @@ export function WorkbenchShell({ home = false }: { home?: boolean }) {
     // 子组件的 init effect 已开始加载时，本次 render 的 ready 仍可能是旧值。
     if (!reveal || !layout.ready || layout.projectId !== projectId) return;
     openTarget(reveal.tabId);
-    if (reveal.keep) layout.keepTab(reveal.tabId);
+    if (reveal.keep) layout.keepTab(reveal.tabId, useWorkbenchLayout.getState().focus);
     useNavigationStore.getState().consumeReveal();
   }, [reveal, ready, layoutProjectId, projectId]);
 

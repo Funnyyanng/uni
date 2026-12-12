@@ -15,6 +15,7 @@ export interface GroupNode {
   id: string;
   tabs: TabId[];
   active: TabId | null;
+  locked?: boolean;
   /** 预览标签（VS Code 语义）：组内至多一个，下一次预览打开就地替换它；编辑、双击、拖动后转常驻。 */
   preview?: TabId;
   /** 固定标签（VS Code 语义）：恒为 tabs 的前缀子集，批量关闭不波及；store 维护该不变量，
@@ -38,6 +39,7 @@ export interface WorkbenchLayout {
   root: LayoutNode;
   /** 焦点组 id：openTab 无显式目标时的落点。 */
   focus: string;
+  recentGroups?: string[];
   /** 最大化组 id；null = 正常布局。 */
   maximized: string | null;
 }
@@ -63,6 +65,7 @@ const groupNodeSchema = z
     id: groupIdSchema,
     tabs: z.array(tabIdSchema).max(maxTabsPerGroup),
     active: tabIdSchema.nullable(),
+    locked: z.boolean().optional(),
     pinned: z.array(tabIdSchema).max(maxTabsPerGroup).optional(),
     preview: tabIdSchema.optional(),
   })
@@ -91,6 +94,7 @@ export const workbenchLayoutSchema: z.ZodType<WorkbenchLayout> = z
   .object({
     root: layoutNodeSchema,
     focus: groupIdSchema,
+    recentGroups: z.array(groupIdSchema).max(maxLayoutNodes).optional(),
     maximized: groupIdSchema.nullable(),
   })
   .superRefine((layout, ctx) => {

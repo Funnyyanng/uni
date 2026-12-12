@@ -1,5 +1,5 @@
 // 统一标签拖拽协议：application/x-dela-tab（负载带 kind 的 TabId + 来源组）。
-import type { TabId } from '../../shared/layout';
+import type { GroupNode, TabId } from '../../shared/layout';
 
 export const tabDragType = 'application/x-dela-tab';
 
@@ -8,7 +8,7 @@ export interface TabDragPayload {
   fromGroup: string;
 }
 
-const tabIdPattern = /^(?:chat|note|preview|review):.+$/;
+const tabIdPattern = /^(?:chat|note|preview|review|terminal):.+$/;
 
 export function encodeTabDrag(payload: TabDragPayload): string {
   return JSON.stringify(payload);
@@ -34,6 +34,17 @@ export function parseTabDrag(raw: string | null | undefined): TabDragPayload | n
 
 export function hasTabDrag(dataTransfer: { types: readonly string[] }): boolean {
   return dataTransfer.types.includes(tabDragType);
+}
+
+// 命中时标签仍在原位，moveTab 接收移除它之后的插入位置。
+export function tabMoveIndex(group: GroupNode, payload: TabDragPayload, insertion: number) {
+  const previous = group.tabs.indexOf(payload.tabId);
+  const index = previous >= 0 && previous < insertion ? insertion - 1 : insertion;
+  if (payload.fromGroup !== group.id) return index;
+  const pinned = group.pinned ?? [];
+  return pinned.includes(payload.tabId)
+    ? Math.min(index, pinned.length - 1)
+    : Math.max(index, pinned.length);
 }
 
 /** 边缘拖放分屏的目标区：left/right → 左右（vertical），top/bottom → 上下（horizontal）。 */

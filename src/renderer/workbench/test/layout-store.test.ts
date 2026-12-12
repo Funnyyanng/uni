@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorkbenchLayout } from '../../../shared/layout';
 import { createDefaultLayout, findGroup, splitDepth, walkGroups } from '../layout-schema';
 import { useWorkbenchLayout } from '../layout-store';
+import { noteViewKey, noteViews, rememberNoteView } from '../../content/note/view-memory';
 
 const uuid = '00000000-0000-4000-8000-000000000002';
 
@@ -21,6 +22,7 @@ function resetStore() {
     projectId: null,
     root: createDefaultLayout().root,
     focus: 'primary',
+    recentGroups: undefined,
     maximized: null,
     // init 对已就绪的同项目布局早退；测试统一从未就绪起步，保证每个用例都走真实加载路径。
     ready: false,
@@ -43,6 +45,7 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  noteViews.clear();
 });
 
 describe('init', () => {
@@ -137,6 +140,45 @@ describe('init', () => {
 });
 
 describe('relocatePaths', () => {
+  it('拖动到新分栏保留阅读位置，合并时采用目标分栏已有位置', () => {
+    installLayoutApi(() => null);
+    const tab = 'note:/repo/note.md';
+    state().openTab(tab);
+    state().openTab('note:other');
+    rememberNoteView(noteViewKey(tab, 'primary'), { mode: 'preview', previewScroll: 103 });
+    state().moveTabToEdge(tab, 'primary', 'primary', 'right');
+    const side = groups()[1]!.id;
+    expect(noteViews.get(noteViewKey(tab, side))?.previewScroll).toBe(103);
+    state().openTab(tab, 'primary');
+    rememberNoteView(noteViewKey(tab, 'primary'), { mode: 'source' });
+    state().moveTab(tab, side, 'primary');
+    expect(noteViews.get(noteViewKey(tab, 'primary'))).toEqual({ mode: 'source' });
+    expect(noteViews.size).toBe(1);
+  });
+
+  it('移到新目录时保留两栏各自的模式和阅读位置，关闭和替换预览时释放', () => {
+    installLayoutApi(() => null);
+    const tab = 'note:/repo/a/week:1.md';
+    const moved = 'note:/repo/b/week:1.md';
+    state().openTab(tab, 'primary', { preview: true });
+    state().splitGroup('primary', 'vertical');
+    const side = groups()[1]!.id;
+    rememberNoteView(noteViewKey(tab, 'primary'), { mode: 'source' });
+    rememberNoteView(noteViewKey(tab, side), { mode: 'preview', previewScroll: 311 });
+    state().relocatePaths('/repo/a', '/repo/b');
+    expect(groups()[0]?.preview).toBe(moved);
+    expect(noteViews.get(noteViewKey(moved, 'primary'))?.mode).toBe('source');
+    expect(noteViews.get(noteViewKey(moved, side))).toEqual({
+      mode: 'preview',
+      previewScroll: 311,
+    });
+    state().openTab('note:next', 'primary', { preview: true });
+    expect(groups()[0]?.tabs).toEqual(['note:next']);
+    expect(noteViews.size).toBe(1);
+    state().closeTab(moved, side);
+    expect(noteViews.size).toBe(0);
+  });
+
   it('移动 Mac 目录只更新所属标签与固定状态，保留同前缀兄弟文件', () => {
     installLayoutApi(() => null);
     useWorkbenchLayout.setState({
@@ -171,7 +213,7 @@ describe('openTab', () => {
 
   it('已打开的标签聚焦已有出现处，不新建', () => {
     state().openTab('note:a');
-    state().splitGroup('primary', 'vertical');
+    state().splitGroup('primary', 'vertical', true);
     const before = groups().length;
     state().openTab('note:a');
     expect(groups()).toHaveLength(before);
@@ -491,3 +533,33 @@ describe('togglePin / 固定区', () => {
 function groupOf(id: string) {
   return { type: 'group', id, tabs: [], active: null };
 }
+
+it('恢复项目时保留标签组锁定和最近使用顺序，打开新内容时还原隐藏的目标组', async () => {
+  const { save } = installLayoutApi(() => null);
+  await state().init(uuid);
+  state().openTab('chat:left');
+  state().splitGroup('primary', 'vertical', true);
+  const middle = state().focus;
+  state().openTab('chat:middle');
+  state().splitGroup(middle, 'vertical', true);
+  const right = state().focus;
+  state().openTab('chat:right');
+  state().toggleGroupLock(right);
+  state().setMaximized(right);
+  vi.advanceTimersByTime(800);
+  const saved = vi.mocked(window.dela!.layout.save).mock.calls.at(-1)![1];
+  expect(save).toHaveBeenCalled();
+  installLayoutApi((id) => (id === uuid ? saved : null));
+  await state().init(null);
+  expect(state().recentGroups).toBeUndefined();
+  await state().init(uuid);
+  expect(state().maximized).toBe(right);
+  state().openTab('note:作业');
+  expect(state().maximized).toBeNull();
+  expect(state().focus).toBe(middle);
+  expect(groups()).toMatchObject([
+    { tabs: ['chat:left'] },
+    { tabs: ['chat:middle', 'note:作业'] },
+    { tabs: ['chat:right'], locked: true },
+  ]);
+});

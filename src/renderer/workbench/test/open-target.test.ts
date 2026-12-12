@@ -2,7 +2,13 @@
 // 工作台下各验一遍。规则改了，这里先红。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LayoutNode } from '../../../shared/layout';
-import { createDefaultLayout, findGroup, walkGroups } from '../layout-schema';
+import {
+  countNodes,
+  maxLayoutNodes,
+  createDefaultLayout,
+  findGroup,
+  walkGroups,
+} from '../layout-schema';
 import { useWorkbenchLayout } from '../layout-store';
 import { openTarget } from '../open-target';
 
@@ -14,6 +20,7 @@ function setLayout(projectId: string | null, root: LayoutNode = createDefaultLay
     root,
     focus: walkGroups(root)[0]!.id,
     maximized: null,
+    recentGroups: undefined,
     ready: true,
   });
 }
@@ -175,5 +182,80 @@ describe('aside：放到焦点组右侧', () => {
     openTarget('note:a.ts', { aside: true });
     expect(groups()).toHaveLength(2);
     expect(groups().every((group) => group.tabs.includes('note:a.ts'))).toBe(true);
+  });
+});
+
+describe('锁定标签组', () => {
+  beforeEach(() => setLayout(project));
+
+  it('锁定唯一组后向右新建组，切回已有标签和解锁后仍沿用预览规则', () => {
+    openTarget('note:a');
+    state().toggleGroupLock('primary');
+    openTarget('note:b');
+    expect(groups()).toMatchObject([
+      { locked: true, tabs: ['note:a'], preview: 'note:a' },
+      { active: 'note:b', preview: 'note:b' },
+    ]);
+    expect(state().focus).toBe(groups()[1]!.id);
+
+    openTarget('note:a');
+    expect(state().focus).toBe('primary');
+    state().toggleGroupLock('primary');
+    openTarget('note:c');
+    expect(primary().tabs).toEqual(['note:c']);
+    expect(groups()[1]!.tabs).toEqual(['note:b']);
+  });
+
+  it('侧边组锁定时能切回已有文件，新文件在中间打开', () => {
+    openTarget('chat:s1');
+    openTarget('note:a', { aside: true });
+    const right = state().focus;
+    state().toggleGroupLock(right);
+    state().focusGroup('primary');
+    openTarget('note:a', { aside: true });
+    expect(state().focus).toBe(right);
+
+    state().focusGroup('primary');
+    openTarget('note:b', { aside: true });
+    expect(groups()).toMatchObject([
+      { tabs: ['chat:s1'] },
+      { preview: 'note:b' },
+      { id: right, locked: true, tabs: ['note:a'] },
+    ]);
+  });
+
+  it('空组也能保留给手动拖入的标签，显式指定目标组时允许打开', () => {
+    state().toggleGroupLock('primary');
+    openTarget('chat:s1');
+    const right = state().focus;
+    expect(groups()).toMatchObject([{ locked: true, tabs: [] }, { tabs: ['chat:s1'] }]);
+    state().toggleGroupLock(right);
+    state().moveTab('chat:s1', right, 'primary');
+    state().openTab('note:a', 'primary');
+    expect(groups()).toHaveLength(1);
+    expect(primary()).toMatchObject({ locked: true, tabs: ['chat:s1', 'note:a'] });
+  });
+
+  it('同一文件在两组预览时，双击只保留当前组的副本', () => {
+    openTarget('note:a');
+    state().toggleGroupLock('primary');
+    openTarget('note:a', { aside: true });
+    openTarget('note:a');
+    state().keepTab('note:a', state().focus);
+    openTarget('note:b');
+    expect(primary().preview).toBe('note:a');
+    expect(groups()[1]!.tabs).toEqual(['note:a', 'note:b']);
+  });
+
+  it('分栏已满且所有组都锁定时，保留原布局和各组的预览', () => {
+    for (let count = 1; count <= maxLayoutNodes; count += 2) {
+      openTarget(`note:${count}`);
+      state().toggleGroupLock(state().focus);
+    }
+    const root = state().root;
+    expect(countNodes(root)).toBe(maxLayoutNodes);
+    openTarget('note:next');
+    openTarget('note:side', { aside: true });
+    expect(state().root).toBe(root);
   });
 });

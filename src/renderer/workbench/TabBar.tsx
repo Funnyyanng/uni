@@ -1,7 +1,8 @@
 // 扁平标签栏：组内拖拽排序、跨组拖放、中键关闭、上下文菜单、激活滚动可见。
 // 视觉：标签栏与内容区同底色，活动标签融入背景，非活动标签为淡灰块；切换不做飞入飞出。
-import { memo, useEffect, useRef, type DragEvent, type KeyboardEvent } from 'react';
-import { X } from 'lucide-react';
+import { memo, useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
+import { flushSync } from 'react-dom';
+import { Pin, X } from 'lucide-react';
 import type { GroupNode, TabId } from '../../shared/layout';
 import {
   ContextMenu,
@@ -14,7 +15,15 @@ import { useHorizontalWheel } from '../lib/use-horizontal-wheel';
 import { useWorkbenchLayout } from './layout-store';
 import { iconOf, titleOf } from './registry';
 import { ExplorerRevealButton } from './explorer-state';
-import { encodeTabDrag, hasTabDrag, parseTabDrag, setCurrentTabDrag, tabDragType } from './tab-dnd';
+import {
+  encodeTabDrag,
+  getCurrentTabDrag,
+  hasTabDrag,
+  parseTabDrag,
+  setCurrentTabDrag,
+  tabDragType,
+  tabMoveIndex,
+} from './tab-dnd';
 import { GroupToolbar } from './GroupToolbar';
 
 export const TabBar = memo(function TabBar({
@@ -36,6 +45,79 @@ export const TabBar = memo(function TabBar({
   const listRef = useHorizontalWheel<HTMLDivElement>();
   // roving tabindex 的焦点登记：方向键把焦点移到目标标签（选中态跟随，自动激活模式）。
   const tabRefs = useRef(new Map<TabId, HTMLDivElement>());
+
+  const [preview, setPreview] = useState<{ tabId: TabId; index: number } | null>(null);
+  const previewTabs = preview ? group.tabs.filter((tab) => tab !== preview.tabId) : null;
+  if (preview && group.tabs.includes(preview.tabId))
+    previewTabs?.splice(preview.index, 0, preview.tabId);
+
+  const changeTabLayout = (change: () => void) => {
+    const list = listRef.current;
+    if (!list) return;
+    const first = new Map(
+      [...tabRefs.current].map(([tab, element]) => [tab, element.getBoundingClientRect()]),
+    );
+    for (const element of tabRefs.current.values())
+      for (const animation of element.getAnimations?.() ?? [])
+        if (animation.id === 'tab-reorder') animation.cancel();
+    flushSync(change);
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    const last = new Map(
+      [...tabRefs.current].map(([tab, element]) => [tab, element.getBoundingClientRect()]),
+    );
+    const style = getComputedStyle(list);
+    for (const [tab, element] of tabRefs.current) {
+      const before = first.get(tab);
+      const after = last.get(tab)!;
+      if (!before || before.left === after.left) continue;
+      element.animate?.(
+        [
+          { transform: `translateX(${before.left - after.left}px)` },
+          { transform: 'translateX(0)' },
+        ],
+        {
+          id: 'tab-reorder',
+          duration: 155,
+          easing: style.getPropertyValue('--ease-out-strong').trim() || 'ease-out',
+        },
+      );
+    }
+  };
+
+  const clearPreview = () => {
+    if (preview) changeTabLayout(() => setPreview(null));
+  };
+  const sorting = preview !== null;
+  useEffect(() => {
+    if (!sorting) return;
+    const finish = () => {
+      changeTabLayout(() => setPreview(null));
+      setCurrentTabDrag(null);
+    };
+    window.addEventListener('dragend', finish);
+    window.addEventListener('drop', finish);
+    window.addEventListener('blur', finish);
+    return () => {
+      window.removeEventListener('dragend', finish);
+      window.removeEventListener('drop', finish);
+      window.removeEventListener('blur', finish);
+    };
+  }, [sorting]);
+
+  // 命中区域始终按真实顺序计算，避免让位动画反复改变命中结果。
+  const insertionAt = (clientX: number) => {
+    const list = listRef.current!;
+    const style = getComputedStyle(list);
+    const gap = parseFloat(style.columnGap) || 0;
+    let left =
+      list.getBoundingClientRect().left + (parseFloat(style.paddingLeft) || 0) - list.scrollLeft;
+    for (const [index, tab] of group.tabs.entries()) {
+      const width = tabRefs.current.get(tab)!.getBoundingClientRect().width;
+      if (clientX < left + width / 2) return index;
+      left += width + gap;
+    }
+    return group.tabs.length;
+  };
 
   // 激活的标签滚动到可见区（VS Code 行为）：标签栏溢出时新激活的标签落在视口外毫无反馈。
   useEffect(() => {
@@ -88,6 +170,14 @@ export const TabBar = memo(function TabBar({
     event.preventDefault();
     event.stopPropagation();
     event.dataTransfer.dropEffect = 'move';
+    const payload = getCurrentTabDrag();
+    if (payload?.fromGroup !== group.id || !group.tabs.includes(payload.tabId)) {
+      clearPreview();
+      return;
+    }
+    const index = tabMoveIndex(group, payload, insertionAt(event.clientX));
+    if (preview?.tabId === payload.tabId && preview.index === index) return;
+    changeTabLayout(() => setPreview({ tabId: payload.tabId, index }));
   };
   const onDrop = (event: DragEvent<HTMLDivElement>) => {
     if (!hasTabDrag(event.dataTransfer)) return;
@@ -96,21 +186,24 @@ export const TabBar = memo(function TabBar({
     event.stopPropagation();
     const payload = parseTabDrag(event.dataTransfer.getData(tabDragType));
     setCurrentTabDrag(null);
-    if (!payload) return;
-    const target = (event.target as HTMLElement).closest<HTMLElement>('[data-tab]');
-    let index = group.tabs.length;
-    if (target) {
-      const tab = target.dataset.tab as TabId;
-      index = Math.max(0, group.tabs.indexOf(tab));
-      // 悬停标签后半段 → 插到其后；反馈克制，不移动既有标签位置。
-      const rect = target.getBoundingClientRect();
-      if (event.clientX > rect.left + rect.width / 2) index += 1;
+    if (!payload) {
+      clearPreview();
+      return;
     }
-    moveTab(payload.tabId, payload.fromGroup, group.id, index);
+    const index = tabMoveIndex(group, payload, insertionAt(event.clientX));
+    changeTabLayout(() => {
+      setPreview(null);
+      moveTab(payload.tabId, payload.fromGroup, group.id, index);
+    });
   };
 
   const activeTab = group.active;
-  if (!group.tabs.length) return null;
+  if (!group.tabs.length)
+    return (
+      <div className="flex h-10 shrink-0 items-center justify-end px-2">
+        <GroupToolbar group={group} />
+      </div>
+    );
 
   return (
     <div className="@container flex h-10 min-w-0 shrink-0 bg-surface px-2 pt-1">
@@ -120,8 +213,14 @@ export const TabBar = memo(function TabBar({
         ref={listRef}
         role="tablist"
         aria-label={activeTab ? `标签页：${titleOf(activeTab)}` : '工作组标签页'}
-        className="flex min-w-0 flex-1 items-end gap-0.5 overflow-x-auto [scrollbar-width:none]"
+        className={cn(
+          'flex min-w-0 flex-1 items-end gap-0.5 overflow-x-auto [scrollbar-width:none]',
+          preview && '[&_[role=tab]]:pointer-events-none',
+        )}
         onDragOver={onDragOver}
+        onDragLeave={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) clearPreview();
+        }}
         onDrop={onDrop}
       >
         {group.tabs.map((tab) => {
@@ -138,6 +237,7 @@ export const TabBar = memo(function TabBar({
                 <div
                   aria-controls={`tabpanel-${group.id}`}
                   aria-selected={active}
+                  aria-label={isPinned ? `${title}（已固定）` : title}
                   data-tab={tab}
                   data-active={active}
                   draggable
@@ -145,8 +245,10 @@ export const TabBar = memo(function TabBar({
                   ref={setTabRef(tab)}
                   role="tab"
                   tabIndex={active ? 0 : -1}
+                  style={{ order: previewTabs?.indexOf(tab) }}
                   className={cn(
                     'group/tab relative flex h-8 min-w-32 max-w-56 shrink-0 select-none items-center gap-1.5 px-1.5 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-bui-accent',
+                    preview?.tabId === tab && 'opacity-35',
                     active
                       ? 'rounded-t-card bg-surface text-ink'
                       : 'rounded-control bg-hover text-ink-3 hover:bg-hover-2 hover:text-ink',
@@ -166,7 +268,10 @@ export const TabBar = memo(function TabBar({
                       encodeTabDrag({ tabId: tab, fromGroup: group.id }),
                     );
                   }}
-                  onDragEnd={() => setCurrentTabDrag(null)}
+                  onDragEnd={() => {
+                    clearPreview();
+                    setCurrentTabDrag(null);
+                  }}
                   onAuxClick={(event) => {
                     if (event.button !== 1) return;
                     // 固定标签防误触：中键不关闭（本地取向），关闭走右键菜单；但始终拦下中键自动滚动。
@@ -178,7 +283,6 @@ export const TabBar = memo(function TabBar({
                   <span
                     className={cn(
                       'min-w-0 flex-1 truncate px-0.5 text-left text-xs',
-                      // 斜体只留给预览标签（会被下一次打开替换）；固定标签由缺省的关闭钮区分。
                       isPreview && 'italic',
                       unfocused && 'opacity-55',
                     )}
@@ -186,19 +290,30 @@ export const TabBar = memo(function TabBar({
                   >
                     {title}
                   </span>
-                  {!isPinned && (
-                    <button
-                      aria-hidden
-                      className="relative grid size-5 shrink-0 place-items-center rounded-chip text-ink-3 transition-colors duration-100 hover:bg-hover-2 hover:text-ink after:absolute after:-inset-1 after:content-['']"
-                      tabIndex={-1}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        closeTab(tab, group.id);
-                      }}
-                    >
+                  <button
+                    type="button"
+                    aria-hidden={!isPinned}
+                    aria-label={isPinned ? '取消固定标签' : '关闭标签'}
+                    title={isPinned ? '已固定，点击取消固定' : '关闭标签'}
+                    tabIndex={-1}
+                    className={cn(
+                      "relative grid size-5 shrink-0 place-items-center rounded-chip text-ink-3 transition-colors duration-100 hover:bg-hover-2 hover:text-ink after:absolute after:-inset-1 after:content-[''] motion-reduce:transition-none",
+                      !active &&
+                        !isPinned &&
+                        'opacity-0 group-hover/tab:opacity-100 group-focus-within/tab:opacity-100 group-data-[state=open]/tab:opacity-100',
+                    )}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      if (isPinned) togglePin(tab, group.id);
+                      else closeTab(tab, group.id);
+                    }}
+                  >
+                    {isPinned ? (
+                      <Pin className="size-3.5 text-bui-accent-ink" />
+                    ) : (
                       <X className="size-3" />
-                    </button>
-                  )}
+                    )}
+                  </button>
                 </div>
               </ContextMenuTrigger>
               <ContextMenuContent>

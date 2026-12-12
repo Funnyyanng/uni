@@ -22,11 +22,13 @@ import {
   replaceGroupNode,
   updateGroup,
   walkGroups,
+  withGroupFocus,
 } from './layout-schema';
 import type { EdgeZone } from './tab-dnd';
 import { relocateWorkspacePath } from '../../shared/workspace';
 import { errorText } from '../workspace/store';
 import { showToast } from '../app/toasts';
+import { moveNoteView, noteViewKey, noteViews } from '../content/note/view-memory';
 
 const PERSIST_DEBOUNCE_MS = 800;
 
@@ -38,24 +40,26 @@ function notifyCapacityLimit() {
   showToast({ variant: 'error', title: CAPACITY_LIMIT_REACHED });
 }
 
-type Store = {
+type Store = WorkbenchLayout & {
   projectId: string | null;
-  root: LayoutNode;
-  focus: string;
-  maximized: string | null;
   /** init 完成前不渲染布局，避免默认空组闪一帧再被真实布局替换。 */
   ready: boolean;
   /** 载入项目布局；无保存时用默认单组。rapid 切换由 token 竞态保护。 */
   init(projectId: string | null): Promise<void>;
   /** 聚焦已有标签（无显式目标时）；显式目标组允许跨组重复打开（并排第二视图）。
    *  preview：作为该组的预览标签打开，就地替换组里现有的预览标签；已存在的常驻标签不降级。 */
-  openTab(tabId: TabId, targetGroupId?: string, options?: { preview?: boolean }): void;
+  openTab(
+    tabId: TabId,
+    targetGroupId?: string,
+    options?: { preview?: boolean; aside?: boolean },
+  ): void;
   /** 预览标签转常驻（编辑、双击、拖动）；不是预览标签时无动作。 */
   keepTab(tabId: TabId, groupId?: string): void;
   closeTab(tabId: TabId, groupId?: string): void;
   /** 批量关闭：others = 除锚点外，right = 锚点右侧，all = 整组（含组本身）；固定标签受保护。 */
   closeTabs(groupId: string, mode: 'others' | 'right' | 'all', anchor?: TabId): void;
   /** 固定/取消固定：固定挪入固定区末尾，取消固定落到未固定区开头（VS Code 语义）。 */
+  toggleGroupLock(groupId: string): void;
   togglePin(tabId: TabId, groupId: string): void;
   /** 组内排序 / 跨组移动（跨组去重：目标组已有同 id 标签时移动到新位置，不复制）。 */
   moveTab(tabId: TabId, fromGroupId: string, toGroupId: string, targetIndex?: number): void;
@@ -75,9 +79,9 @@ const pendingSaves = new Set<Promise<boolean>>();
 function saveLayoutNow() {
   const api = typeof window === 'undefined' ? undefined : window.dela?.layout;
   if (!api) return Promise.resolve(false);
-  const { projectId, root, focus, maximized } = useWorkbenchLayout.getState();
+  const { projectId, root, focus, maximized, recentGroups } = useWorkbenchLayout.getState();
   const pending = api
-    .save(projectId, { root, focus, maximized })
+    .save(projectId, { root, focus, maximized, recentGroups })
     .then(() => true)
     .catch(() => false);
   pendingSaves.add(pending);
@@ -110,6 +114,76 @@ function flushPersist() {
   saveLayoutNow();
 }
 
+export function previewable(tabId: TabId): boolean {
+  return tabId.startsWith('note:') || tabId.startsWith('preview:');
+}
+
+function setFocusedLayout(
+  root: LayoutNode,
+  focus: string,
+  maximized = useWorkbenchLayout.getState().maximized,
+) {
+  const { focus: previous, recentGroups = [] } = useWorkbenchLayout.getState();
+  useWorkbenchLayout.setState(withGroupFocus(root, focus, [previous, ...recentGroups], maximized));
+  schedulePersist();
+}
+
+function findOpenGroup(
+  { root, focus, recentGroups = [], ready }: Store,
+  tabId: TabId,
+  targetGroupId?: string,
+  aside = false,
+): GroupNode | undefined {
+  const groups = walkGroups(root);
+  const target = groups.find((group) => group.id === targetGroupId);
+  if (target) return target;
+
+  const focused = groups.find((group) => group.id === focus)!;
+  const existing = focused.tabs.includes(tabId)
+    ? focused
+    : groups.find((group) => group.tabs.includes(tabId));
+  // 只有文件允许在侧边对照同一份内容，会话、终端和审阅复用已有标签。
+  if (aside && (previewable(tabId) || !existing)) {
+    const right = groups[groups.indexOf(focused) + 1];
+    if (right && (!right.locked || right.tabs.includes(tabId))) return right;
+    if (ready && focused.active) return undefined;
+  }
+  if (existing) return existing;
+  if (!focused.locked) return focused;
+  for (const id of recentGroups) {
+    const group = groups.find((node) => node.id === id);
+    if (group && !group.locked) return group;
+  }
+  return groups.find((group) => !group.locked);
+}
+
+function splitWithTab(
+  root: LayoutNode,
+  groupId: string,
+  orientation: SplitOrientation,
+  active: TabId | null,
+  preview = false,
+) {
+  const newGroup: GroupNode = {
+    type: 'group',
+    id: nextGroupId(root),
+    tabs: active ? [active] : [],
+    active,
+    preview: preview && active ? active : undefined,
+  };
+  const nextRoot = replaceGroupNode(root, groupId, (group) => ({
+    type: 'split',
+    orientation,
+    ratio: 0.5,
+    children: [group, newGroup],
+  }));
+  if (countNodes(nextRoot) > maxLayoutNodes) {
+    notifyCapacityLimit();
+    return;
+  }
+  setFocusedLayout(nextRoot, newGroup.id);
+}
+
 let initToken = 0;
 
 export const useWorkbenchLayout = create<Store>((set, get) => ({
@@ -126,13 +200,18 @@ export const useWorkbenchLayout = create<Store>((set, get) => ({
       return `${tab.slice(0, colon)}:${relocateWorkspacePath(tab.slice(colon + 1), from, to)}` as TabId;
     };
     let root = get().root;
-    for (const group of walkGroups(root))
+    for (const group of walkGroups(root)) {
+      for (const tab of group.tabs)
+        if (tab.startsWith('note:'))
+          moveNoteView(noteViewKey(tab, group.id), noteViewKey(remapTab(tab), group.id));
       root = updateGroup(root, group.id, (current) => ({
         ...current,
         tabs: [...new Set(current.tabs.map(remapTab))],
         active: current.active ? remapTab(current.active) : null,
         ...(current.pinned ? { pinned: [...new Set(current.pinned.map(remapTab))] } : {}),
+        ...(current.preview ? { preview: remapTab(current.preview) } : {}),
       }));
+    }
     set({ root });
     schedulePersist();
   },
@@ -158,56 +237,39 @@ export const useWorkbenchLayout = create<Store>((set, get) => ({
     }
     if (token !== initToken) return;
     const next = collapseEmptyGroups(parseWorkbenchLayout(saved) ?? createDefaultLayout());
-    set({ projectId, root: next.root, focus: next.focus, maximized: next.maximized, ready: true });
+    set({ projectId, ...next, ready: true });
     // 读取失败时不覆盖已存布局。
     if (!loadFailed) schedulePersist();
   },
 
   openTab: (tabId, targetGroupId, options) => {
     const { root, focus } = get();
-    if (!targetGroupId) {
-      const existing = walkGroups(root).find((group) => group.tabs.includes(tabId));
-      if (existing) {
-        if (existing.active !== tabId || focus !== existing.id) {
-          set({
-            root: updateGroup(root, existing.id, (group) => ({ ...group, active: tabId })),
-            focus: existing.id,
-          });
-          schedulePersist();
-        }
-        return;
-      }
-    }
-    const fallback = findGroup(root, focus) ?? walkGroups(root)[0];
-    if (!fallback) return;
-    const groupId = targetGroupId && findGroup(root, targetGroupId) ? targetGroupId : fallback.id;
-    const group = findGroup(root, groupId)!;
-    if (group.tabs.includes(tabId)) {
-      set({
-        root: updateGroup(root, groupId, (node) => ({ ...node, active: tabId })),
-        focus: groupId,
-      });
-      schedulePersist();
+    const group = findOpenGroup(get(), tabId, targetGroupId, options?.aside);
+    if (!group) {
+      splitWithTab(root, focus, 'vertical', tabId, options?.preview);
       return;
     }
-    // 预览打开就地顶替组里的预览标签（同一位置），否则追加；替换不占新的容量。
+    if (group.tabs.includes(tabId)) {
+      if (group.active === tabId && focus === group.id) return;
+      const nextRoot = updateGroup(root, group.id, (node) => ({ ...node, active: tabId }));
+      setFocusedLayout(nextRoot, group.id);
+      return;
+    }
     const replaced = options?.preview ? group.preview : undefined;
     if (!replaced && group.tabs.length >= maxTabsPerGroup) {
       notifyCapacityLimit();
       return;
     }
-    set({
-      root: updateGroup(root, groupId, (node) => ({
-        ...node,
-        tabs: replaced
-          ? node.tabs.map((tab) => (tab === replaced ? tabId : tab))
-          : [...node.tabs, tabId],
-        active: tabId,
-        preview: options?.preview ? tabId : node.preview,
-      })),
-      focus: groupId,
-    });
-    schedulePersist();
+    if (replaced?.startsWith('note:')) noteViews.delete(noteViewKey(replaced, group.id));
+    const nextRoot = updateGroup(root, group.id, (node) => ({
+      ...node,
+      tabs: replaced
+        ? node.tabs.map((tab) => (tab === replaced ? tabId : tab))
+        : [...node.tabs, tabId],
+      active: tabId,
+      preview: options?.preview ? tabId : node.preview,
+    }));
+    setFocusedLayout(nextRoot, group.id);
   },
 
   keepTab: (tabId, groupId) => {
@@ -224,6 +286,7 @@ export const useWorkbenchLayout = create<Store>((set, get) => ({
     const { root, focus, maximized } = get();
     const group = findGroup(root, groupId ?? focus);
     if (!group || !group.tabs.includes(tabId)) return;
+    if (tabId.startsWith('note:')) noteViews.delete(noteViewKey(tabId, group.id));
     const index = group.tabs.indexOf(tabId);
     const tabs = group.tabs.filter((tab) => tab !== tabId);
     const active = group.active === tabId ? (tabs[index] ?? tabs[index - 1] ?? null) : group.active;
@@ -248,7 +311,7 @@ export const useWorkbenchLayout = create<Store>((set, get) => ({
       nextFocus = neighbor ?? walkGroups(nextRoot)[0]!.id;
       if (nextMaximized === group.id) nextMaximized = null;
     }
-    set({ root: nextRoot, focus: nextFocus, maximized: nextMaximized });
+    setFocusedLayout(nextRoot, nextFocus, nextMaximized);
     if (
       tabId.startsWith('terminal:') &&
       !walkGroups(nextRoot).some((node) => node.tabs.includes(tabId))
@@ -257,7 +320,6 @@ export const useWorkbenchLayout = create<Store>((set, get) => ({
         console.error(cause);
         showToast({ variant: 'error', title: '关闭终端失败', description: errorText(cause) });
       });
-    schedulePersist();
   },
 
   closeTabs: (groupId, mode, anchor) => {
@@ -277,6 +339,18 @@ export const useWorkbenchLayout = create<Store>((set, get) => ({
             : group.tabs.slice(index + 1).filter(notPinned)
           : [];
     for (const victim of victims) get().closeTab(victim, groupId);
+  },
+
+  toggleGroupLock: (groupId) => {
+    const { root } = get();
+    if (!findGroup(root, groupId)) return;
+    set({
+      root: updateGroup(root, groupId, (group) => ({
+        ...group,
+        locked: group.locked ? undefined : true,
+      })),
+    });
+    schedulePersist();
   },
 
   togglePin: (tabId, groupId) => {
@@ -305,6 +379,11 @@ export const useWorkbenchLayout = create<Store>((set, get) => ({
     const destination = findGroup(root, toGroupId);
     if (!source || !destination || !source.tabs.includes(tabId)) return;
     const sameGroup = fromGroupId === toGroupId;
+    if (!sameGroup && tabId.startsWith('note:')) {
+      const from = noteViewKey(tabId, fromGroupId);
+      if (destination.tabs.includes(tabId)) noteViews.delete(from);
+      else moveNoteView(from, noteViewKey(tabId, toGroupId));
+    }
     const sourceTabs = source.tabs.filter((tab) => tab !== tabId);
     const destinationTabs = destination.tabs.filter((tab) => tab !== tabId);
     // 固定区边界：未固定标签不得插进固定区之前；固定标签在固定区内任意换位
@@ -348,8 +427,8 @@ export const useWorkbenchLayout = create<Store>((set, get) => ({
         pinned: nextPinned.length ? nextPinned : undefined,
         preview: group.preview === tabId ? undefined : group.preview,
       }));
-    set(collapseEmptyGroups({ root: nextRoot, focus: toGroupId, maximized: get().maximized }));
-    schedulePersist();
+    if (!sameGroup && !sourceTabs.length) nextRoot = removeGroup(nextRoot, fromGroupId);
+    setFocusedLayout(nextRoot, toGroupId);
   },
 
   moveTabToEdge: (tabId, fromGroupId, targetGroupId, zone) => {
@@ -381,32 +460,13 @@ export const useWorkbenchLayout = create<Store>((set, get) => ({
     if (!group?.active) return;
     // 手动分屏像 VS Code 一样把当前聚焦标签带进新组；emptyNew 留空新组
     // （标题栏「新聊天」用它给新会话腾一个干净的分屏）。
-    const newGroup: GroupNode = {
-      type: 'group',
-      id: nextGroupId(root),
-      tabs: emptyNew ? [] : [group.active],
-      active: emptyNew ? null : group.active,
-    };
-    const nextRoot = replaceGroupNode(root, groupId, () => ({
-      type: 'split',
-      orientation,
-      ratio: 0.5,
-      children: [group, newGroup],
-    }));
-    if (countNodes(nextRoot) > maxLayoutNodes) {
-      notifyCapacityLimit();
-      return;
-    }
-    // 分屏后需要看到两侧：清掉最大化态。
-    set({ root: nextRoot, focus: newGroup.id, maximized: null });
-    schedulePersist();
+    splitWithTab(root, groupId, orientation, emptyNew ? null : group.active);
   },
 
   setMaximized: (groupId) => {
-    const { root } = get();
+    const { root, focus } = get();
     if (groupId !== null && !findGroup(root, groupId)) return;
-    set(groupId ? { maximized: groupId, focus: groupId } : { maximized: null });
-    schedulePersist();
+    setFocusedLayout(root, groupId ?? focus, groupId);
   },
 
   setRatio: (path, ratio) => {
@@ -421,7 +481,6 @@ export const useWorkbenchLayout = create<Store>((set, get) => ({
 
   focusGroup: (groupId) => {
     if (get().focus === groupId || !findGroup(get().root, groupId)) return;
-    set({ focus: groupId });
-    schedulePersist();
+    setFocusedLayout(get().root, groupId);
   },
 }));
