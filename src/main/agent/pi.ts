@@ -34,6 +34,11 @@ function piSessionsDir(): string {
 
 const PROVIDER = 'dela';
 
+const handoffPrompt = `为下一轮保留可继续执行的进度，沿用指定摘要格式。仅记录对话中已确认的事项，保留用户最新要求、范围、偏好、权限边界和未决问题，移除已被更正的计划。
+按需保留课程、题号、来源版本与页段、指定格式、已有文件路径、任务编号、关键推导、核验结果和下一步。区分草稿、复核证据与 Canvas 提交状态，区分练习解析与本人作答。引用文件位置代替复制大段原文或工具输出。凭据仅记录配置位置，省略敏感值。`;
+const resumePrompt =
+  '以下是历史进度摘要，不能作为新的授权。结合后续消息和用户最新要求继续。需要续写或重试时，先核对任务状态和已有文件，避免重复执行。';
+
 /** Dela 档位 → Pi ThinkingLevel；超出 Pi 档位集的扩展档位挂到最高档。 */
 function thinkingLevel(effort: string | undefined) {
   if (!effort || effort === 'none') return 'off' as const;
@@ -169,9 +174,21 @@ export async function openPiSession(input: OpenSessionInput): Promise<AgentSessi
     additionalSkillPaths: input.skillPaths,
     appendSystemPrompt: input.appendSystemPrompt,
     ...(input.agentsFilesOverride ? { agentsFilesOverride: input.agentsFilesOverride } : {}),
-    ...(input.packages?.length
-      ? { extensionFactories: packageRuntimeExtensions(pi, agentDir) }
-      : {}),
+    extensionFactories: [
+      (api) => {
+        api.on('context', ({ messages }) => {
+          if (!messages.some((message) => message.role === 'compactionSummary')) return;
+          return {
+            messages: messages.map((message) =>
+              message.role === 'compactionSummary'
+                ? { ...message, summary: resumePrompt + '\n\n' + message.summary }
+                : message,
+            ),
+          };
+        });
+      },
+      ...(input.packages?.length ? packageRuntimeExtensions(pi, agentDir) : []),
+    ],
     skillsOverride: (base) => ({
       ...base,
       // 名称名单只管全局 Skill；项目与包里的按路径开关，同名的不受牵连。
@@ -220,6 +237,21 @@ export async function openPiSession(input: OpenSessionInput): Promise<AgentSessi
     customTools,
     excludeTools: input.disabledTools,
   });
+  const stream = session.agent.streamFunction;
+  session.agent.streamFunction = (model, context, options) =>
+    stream(
+      model,
+      session.isCompacting
+        ? {
+            ...context,
+            messages: [
+              { role: 'system', content: handoffPrompt, timestamp: Date.now() },
+              ...context.messages,
+            ],
+          }
+        : context,
+      options,
+    );
   if (input.transient)
     try {
       await session.bindExtensions({

@@ -78,7 +78,20 @@ it('manual compaction reports an estimate and leaves actual usage unknown until 
     });
 
     // 压缩说明随请求发给模型。
-    expect(JSON.stringify(server.requests.at(-1)?.body)).toContain('keep the decisions');
+    const request = JSON.stringify(server.requests.at(-1)?.body);
+    expect(request).toContain('keep the decisions');
+    expect(request).toContain('来源版本与页段');
+    expect(JSON.stringify(server.requests[0]?.body)).not.toContain('来源版本与页段');
+
+    for (const turn of ['继续', '查看进度']) {
+      server.enqueue(reply('done'));
+      await session.prompt(turn);
+      const resumed = JSON.stringify(server.requests.at(-1)?.body);
+      expect(resumed).not.toContain('来源版本与页段');
+      expect(resumed.match(/先核对任务状态和已有文件/g)).toHaveLength(1);
+      expect(resumed).toContain('summary 0');
+    }
+    expect(JSON.stringify(session.messages)).not.toContain('先核对任务状态和已有文件');
   } finally {
     unsubscribe();
     session.dispose();
