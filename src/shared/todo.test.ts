@@ -55,7 +55,7 @@ describe('Canvas 作业完成事实', () => {
       canvasTodoStatus({
         submission: { workflow_state: 'graded', score: 0, submitted_at: null },
       }),
-    ).toBe('pending');
+    ).toBe('unknown');
   });
   it('已提交、待批阅与已批改分别展示', () => {
     expect(canvasTodoStatus({ submission: { workflow_state: 'submitted' } })).toBe('submitted');
@@ -125,4 +125,12 @@ describe('Canvas 作业完成事实', () => {
       }),
     ).toBe('pending');
   });
+});
+it('distinguishes a graded attempt from a missing grade placeholder', () => {
+  expect(canvasTodoStatus({ submission: { workflow_state: 'graded', attempt: 1, score: 0 } })).toBe(
+    'graded',
+  );
+  expect(
+    canvasTodoStatus({ submission: { workflow_state: 'graded', attempt: 0, missing: true } }),
+  ).toBe('pending');
 });

@@ -826,6 +826,16 @@ export async function listTodoCanvasCourses() {
     }));
 }
 
+export async function ownSubmission(courseId: number, assignmentId: number) {
+  const detail = row(
+    await (
+      await request(`courses/${courseId}/assignments/${assignmentId}/submissions/self`)
+    ).json(),
+  );
+  if (detail.assignment_id !== assignmentId) throw new Error('无法核对作业提交记录');
+  return detail;
+}
+
 export function listTodoCanvasAssignments(courseId: number) {
   return list(`courses/${courseId}/assignments?include[]=submission&per_page=50`);
 }

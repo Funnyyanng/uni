@@ -9,6 +9,7 @@ import {
   shell,
   Tray,
 } from 'electron';
+import { checkDigest } from './todo/digest';
 import { registerTodoIpc, refreshTodos } from './todo';
 import { registerLearningIpc } from './learning/ipc';
 import { registerPanIpc, startPanAutoPull, stopPanSync } from './pan';
@@ -68,6 +69,8 @@ import { registerUpdateIpc, startBackgroundUpdateCheck } from './update';
 import Database from 'better-sqlite3';
 import { spawn as spawnPty } from 'node-pty';
 
+const digestWorker = process.argv.includes('--uni-digest-worker');
+if (digestWorker && process.platform === 'darwin') app.dock?.hide();
 const terminalSmokeTest = process.argv.includes('--terminal-smoke-test');
 const smokeTest = process.argv.includes('--smoke-test') || terminalSmokeTest;
 if (!smokeTest) initializeUserDataProfile();
@@ -140,7 +143,15 @@ function quitApp() {
   app.quit();
 }
 
-app.on('second-instance', () => {
+app.on('second-instance', (_event, args) => {
+  if (args.includes('--uni-digest-worker')) {
+    if (!digestWorker) void checkDigest().catch(() => console.error('Canvas 邮件提醒检查失败'));
+    return;
+  }
+  if (digestWorker) {
+    app.relaunch({ args: process.argv.slice(1).filter((a) => !a.startsWith('--uni-digest-')) });
+    return;
+  }
   if (mainWindow && !mainWindow.isDestroyed()) showMainWindow(mainWindow);
   // 窗口尚未创建时，正常启动流程会显示它，不另建窗口。
 });
@@ -159,6 +170,14 @@ app
   .whenReady()
   .then(() => {
     if (!hasSingleInstanceLock) return;
+    if (digestWorker) {
+      const dry = process.argv.includes('--uni-digest-preview');
+      return checkDigest(dry ? 'preview' : false).then((result) => {
+        console.log('Uni digest', result ?? 'done');
+        closeDatabase();
+        app.exit(0);
+      });
+    }
     // Windows 系统通知按 AppUserModelID 识别应用；与 electron-builder.yml 的 appId 一致，
     // 开发运行（未走安装器）也需要显式设置才能弹通知。
     if (process.platform === 'win32') app.setAppUserModelId('io.dela.desktop');
@@ -287,6 +306,7 @@ app
         );
       };
       const remind = () => {
+        void checkDigest().catch(() => console.error('Canvas 邮件提醒检查失败'));
         try {
           const items = dueLifeReminders();
           if (!items.length) return;
@@ -326,6 +346,12 @@ app
           console.error('Reminder check failed', error);
         }
       };
+      const testDigest = process.argv.includes('--canvas-digest-test');
+      if (testDigest || process.argv.includes('--canvas-digest-now')) {
+        void checkDigest(testDigest ? 'test' : true)
+          .then(() => setTimeout(syncMail, 12000))
+          .catch(() => console.error('Canvas 邮件提醒检查失败'));
+      }
       remind();
       reminderTimer = setInterval(remind, 60_000);
       powerMonitor.on('resume', () => {
@@ -347,7 +373,7 @@ app
     // 数据库拒绝降级打开（「由更新版本的 Dela 创建」）就是从这里冒出来的：
     // 没有这个 catch 只会留下未处理的 rejection，用户看到的是「窗口一直不出现、也没提示」。
     console.error(error);
-    if (!smokeTest) {
+    if (!smokeTest && !digestWorker) {
       dialog.showErrorBox('Uni 无法启动', error instanceof Error ? error.message : String(error));
     }
     app.exit(1);
@@ -366,7 +392,7 @@ function openExternalUrl(url: string): void {
 }
 
 async function createWindow(): Promise<void> {
-  if (!hasSingleInstanceLock) return;
+  if (digestWorker || !hasSingleInstanceLock) return;
   if (mainWindow && !mainWindow.isDestroyed()) {
     showMainWindow(mainWindow);
     return;
@@ -580,6 +606,7 @@ app.on('window-all-closed', () => {
 // Electron 不再响应之后的 app.quit()。
 let sessionsClosed = false;
 app.on('before-quit', (event) => {
+  if (digestWorker) return;
   quitting = true;
   shutdownJobs();
   if (!sessionsClosed && hasLiveSessions()) {
@@ -589,6 +616,7 @@ app.on('before-quit', (event) => {
   }
 });
 app.on('will-quit', () => {
+  if (digestWorker) return;
   stopPanSync();
   closeDomainBridge();
   tray?.destroy();

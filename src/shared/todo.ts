@@ -154,7 +154,11 @@ export function canvasTodoStatus(assignment: Record<string, unknown>): TodoStatu
   if (
     sub.submitted_at ||
     sub.workflow_state === 'submitted' ||
-    sub.workflow_state === 'pending_review'
+    sub.workflow_state === 'pending_review' ||
+    (sub.workflow_state === 'graded' &&
+      typeof sub.attempt === 'number' &&
+      sub.attempt > 0 &&
+      sub.missing !== true)
   ) {
     return sub.workflow_state === 'graded' ? 'graded' : 'submitted';
   }
@@ -166,12 +170,7 @@ export function canvasTodoStatus(assignment: Record<string, unknown>): TodoStatu
   ) {
     return sub.workflow_state === 'graded' && sub.missing !== true ? 'graded' : 'offline';
   }
-  if (
-    sub.workflow_state === 'unsubmitted' ||
-    sub.missing === true ||
-    sub.workflow_state === 'graded'
-  )
-    return 'pending';
+  if (sub.workflow_state === 'unsubmitted' || sub.missing === true) return 'pending';
   return 'unknown';
 }
 

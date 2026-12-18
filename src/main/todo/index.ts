@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { getDatabase } from '../database';
 import { loadCanvasToken } from '../credentials';
 import { checkWorkspaceSender } from '../ipc';
-import { listTodoCanvasAssignments, listTodoCanvasCourses } from '../canvas/api';
+import { ownSubmission, listTodoCanvasAssignments, listTodoCanvasCourses } from '../canvas/api';
 import { canvasAssignmentRequirements, canvasTodoStatus } from '../../shared/todo';
 import { calendarEventColors } from '../../shared/api';
 import type { NotificationItem, TodoItem, TodoState } from '../../shared/api';
@@ -71,7 +71,7 @@ type SyncState = {
 let activeRefresh: Promise<TodoState> | null = null;
 let activeCourseId: number | undefined;
 
-function canvasOwner(): string | null {
+export function canvasOwner(): string | null {
   try {
     const token = loadCanvasToken();
     return token ? createHash('sha256').update(token).digest('hex') : null;
@@ -285,6 +285,28 @@ async function syncCanvasTodos(courseId?: number): Promise<TodoState> {
       if (canvasOwner() !== owner) return getTodoState();
       try {
         const assignments = await listTodoCanvasAssignments(course.id);
+        if (canvasOwner() !== owner) return getTodoState();
+        for (const a of assignments) {
+          if (typeof a.id !== 'number' || a.published === false) continue;
+          const status = canvasTodoStatus(a);
+          const left = Date.parse(String(a.due_at)) - Date.now();
+          if (
+            status !== 'unknown' &&
+            !(['pending', 'resubmit'].includes(status) && left > 0 && left <= 48 * 3600000)
+          )
+            continue;
+          if (canvasOwner() !== owner) return getTodoState();
+          try {
+            const detail = await ownSubmission(course.id, a.id);
+            const original = a.submission as Record<string, unknown> | undefined;
+            a.submission = {
+              ...detail,
+              redo_request: detail.redo_request ?? original?.redo_request,
+            };
+          } catch {
+            a.submission = null;
+          }
+        }
         if (canvasOwner() !== owner) return getTodoState();
         const now = new Date().toISOString();
         const ids = new Set<string>();
