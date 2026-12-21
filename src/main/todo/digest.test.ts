@@ -81,3 +81,28 @@ it('escapes titles and keeps links on the Canvas assignment page', async () => {
   expect(html).not.toContain('<img');
   expect(html).toContain('a&amp;b.zip');
 });
+
+it.each([false, true])('sends one daily empty digest with incomplete=%s', async (incomplete) => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-12-14T02:00:00Z'));
+  vi.resetModules();
+  vi.resetAllMocks();
+  const { checkDigest: run } = await import('./digest');
+  f.sync.mockResolvedValue({
+    connected: true,
+    canvasCourses: [{ id: 1, error: incomplete ? 'offline' : null }],
+    items: [],
+  });
+  f.sent.mockResolvedValue({ ok: true });
+  await run();
+  const expected = incomplete ? '作业状态尚未全部核实' : '暂无待提交作业';
+  const message = f.sent.mock.calls[0]![0];
+  for (const body of [message.subject, message.html, message.text])
+    expect(body).toContain(expected);
+  expect(message.html).not.toContain('href=');
+  expect(f.save).toHaveBeenCalledOnce();
+  f.read.mockReturnValue({ found: 1 });
+  vi.advanceTimersByTime(3600000);
+  await run();
+  expect(f.sent).toHaveBeenCalledOnce();
+});

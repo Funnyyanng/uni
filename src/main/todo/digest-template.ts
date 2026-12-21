@@ -9,6 +9,10 @@ function escape(value: string) {
     .replaceAll("'", '&#39;');
 }
 
+export function emptyDigestTitle(incomplete: boolean) {
+  return incomplete ? '作业状态尚未全部核实' : '暂无待提交作业';
+}
+
 export function digestHtml(
   items: TodoItem[],
   progress: Map<string, string>,
@@ -55,7 +59,7 @@ ${url ? `<a href="${url}" style="display:inline-block;padding:12px 18px;backgrou
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:540px;table-layout:fixed;text-align:left">
 <tr><td style="padding-bottom:22px">
 <div style="font-size:16px;color:#606D80"><b style="font-size:21px;letter-spacing:-1px;color:#222C3C">Uni</b>　作业提醒</div>
-<h1 style="font-size:30px;font-weight:650;letter-spacing:-0.8px;line-height:1.3;margin:22px 0 5px;color:#1C283C">${items.length} 项作业待提交</h1>
+<h1 style="font-size:30px;font-weight:650;letter-spacing:-0.8px;line-height:1.3;margin:22px 0 5px;color:#1C283C">${items.length ? `${items.length} 项作业待提交` : emptyDigestTitle(incomplete)}</h1>
 <div style="font-size:14px;color:#606D80">未来 48 小时截止 · 北京时间</div></td></tr>
 ${cards}
 <tr><td style="border-top:1px solid #E3E8EF;padding-top:16px;font-size:12px;line-height:1.8;color:#687487">

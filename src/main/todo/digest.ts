@@ -1,4 +1,4 @@
-import { digestHtml } from './digest-template';
+import { digestHtml, emptyDigestTitle } from './digest-template';
 import { localProgress } from './local-progress';
 import { canvasOwner, refreshTodos } from './index';
 import { loadMailCredentials } from '../credentials';
@@ -57,49 +57,54 @@ export async function checkDigest(manual: boolean | 'test' | 'preview' = false) 
     );
     const items = upcoming(fresh, current);
     const incomplete =
-      state.error ||
+      Boolean(state.error) ||
+      !state.canvasCourses?.length ||
+      state.canvasCourses.some((c) => Boolean(c.error)) ||
       fresh.some(
         (i) =>
           i.status === 'unknown' &&
           Date.parse(i.dueAt ?? '') > current &&
           Date.parse(i.dueAt ?? '') <= current + 48 * 3600000,
       );
-    if (items.length) {
-      if (loadMailCredentials()?.address !== address) return;
-      const progress = localProgress(items);
-      const text = [
-        '未来 48 小时截止的 Canvas 作业（北京时间）',
-        ...items.map((i) =>
-          [
-            local(Date.parse(i.dueAt!)).slice(5, 16).replace('T', ' '),
-            i.status === 'resubmit' ? 'Canvas 需重交，请先检查修改要求' : 'Canvas 未提交',
-            i.courseName,
-            i.title,
-            '\n本地进度：' + (progress.get(i.id) ?? '暂时无法核对本地目录') + '\n',
-            `https://oc.sjtu.edu.cn/courses/${i.courseId}/assignments/${i.assignmentId}`,
-          ].join('  '),
-        ),
-        incomplete ? '部分课程或提交状态未能核实，请在 Uni 中查看。' : '',
-      ].join('\n\n');
-      const html = digestHtml(items, progress, current, Boolean(incomplete));
-      if (manual === 'preview')
-        return {
-          pending: items.length,
-          local: progress.size,
-          links: html.split('href=').length - 1,
-        };
-      const result = await sendMessage({
-        to: [address],
-        subject:
-          (manual === 'test' ? '【测试】' : '') +
-          `Uni ｜未来 48 小时有 ${items.length} 项 Canvas 作业待提交`,
-        text,
-        html,
-        attachmentIds: [],
-        inlineImageIds: [],
-      });
-      if (!result.ok) throw new Error('提醒邮件未发送');
-    } else if (incomplete || manual) return;
+
+    if (loadMailCredentials()?.address !== address) return;
+    const progress = items.length ? localProgress(items) : new Map<string, string>();
+    const text = [
+      '未来 48 小时截止的 Canvas 作业（北京时间）',
+      ...(items.length ? [] : [emptyDigestTitle(incomplete)]),
+      ...items.map((i) =>
+        [
+          local(Date.parse(i.dueAt!)).slice(5, 16).replace('T', ' '),
+          i.status === 'resubmit' ? 'Canvas 需重交，请先检查修改要求' : 'Canvas 未提交',
+          i.courseName,
+          i.title,
+          '\n本地进度：' + (progress.get(i.id) ?? '暂时无法核对本地目录') + '\n',
+          `https://oc.sjtu.edu.cn/courses/${i.courseId}/assignments/${i.assignmentId}`,
+        ].join('  '),
+      ),
+      incomplete ? '部分课程或提交状态未能核实，请在 Uni 中查看。' : '',
+    ].join('\n\n');
+    const html = digestHtml(items, progress, current, Boolean(incomplete));
+    if (manual === 'preview')
+      return {
+        pending: items.length,
+        local: progress.size,
+        links: html.split('href=').length - 1,
+      };
+    const result = await sendMessage({
+      to: [address],
+      subject:
+        (manual === 'test' ? '【测试】' : '') +
+        (items.length
+          ? `Uni ｜未来 48 小时有 ${items.length} 项 Canvas 作业待提交`
+          : `Uni ｜未来 48 小时 · ${emptyDigestTitle(incomplete)}`),
+      text,
+      html,
+      attachmentIds: [],
+      inlineImageIds: [],
+    });
+    if (!result.ok) throw new Error('提醒邮件未发送');
+
     if (manual === 'test') return;
     db.prepare('INSERT OR REPLACE INTO workspace_settings(key,value) VALUES (?,?)').run(
       key,
